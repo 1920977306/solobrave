@@ -46,7 +46,15 @@ TALENT_STALE_DAYS = 14      # 达人档案过期线
 DUP_LOOSE_NAME_SIM = 0.60   # 宽松口径：归一名相似度阈值（difflib ratio，老大 11-11：
                             # 假阴性比假阳性危险——真案例里 4 组重复三组粉丝差 >20%，
                             # 粉丝差不作宽松档门槛，报出来让人看）
-DUP_LOOSE_MAX_REPORT = 20   # 宽松档最多报 20 组，防噪音淹没
+DUP_LOOSE_MAX_REPORT = 20   # 宽松档未裁决组最多报 20 组，防噪音淹没
+# ★ 2026-11-28 口径修订 v2：上限截断只作用于「未裁决」组。
+#   旧口径对全档统一截断到 20 组，11-28 实测 21 组里被截掉的正是
+#   labeled·same_team「潮奢箱包/新奢箱包集合」——已裁决组整组消失，
+#   违反 SOUL 铁律 a（已裁决组必须整组出现，不得让老板对同一问题标第二次），
+#   且上报数 20 少于真实 21 组＝对老板说谎。
+#   改法：labeled（人工裁决过的组）永不参与截断；上限只护未裁决的噪音。
+#   被上限挡下的组不静默丢弃，随 dup_loose_withheld 一并报出并计数。
+DUP_LOOSE_CALIBER = 'v2_labeled_never_truncated'
 
 
 def _norm_name(name):
@@ -202,7 +210,20 @@ def talent_healthcheck(conn):
                 item['labeled'] = label   # 仍列出供商务参考，但带已标前缀
             dup_loose.append(item)
     dup_loose.sort(key=lambda x: -x['sim'])
-    dup_loose = dup_loose[:DUP_LOOSE_MAX_REPORT]
+    # labeled（人已裁决）不参与截断；未裁决组仍受上限保护（防噪音淹没）
+    _v1_kept = dup_loose[:DUP_LOOSE_MAX_REPORT]     # 旧口径（v1）全档统一截断的结果
+    _lab_items = [p for p in dup_loose if p.get('labeled')]
+    _oth_items = [p for p in dup_loose if not p.get('labeled')]
+    _oth_keep = _oth_items[:DUP_LOOSE_MAX_REPORT]
+    dup_loose = sorted(_lab_items + _oth_keep, key=lambda x: -x['sim'])
+    dup_loose_total = len(dup_loose)                  # 真实对子数（截断前）
+    dup_loose_withheld = _oth_items[len(_oth_keep):]   # 被上限挡下的（不静默丢）
+    # 旧口径会截掉、但铁律 a 要求必须整组出现的已裁决组——在工具里算准，
+    # 供日报披露口径效应（不能靠下游重排后的顺序反推，会算错）。
+    def _pkey(p):
+        return (tuple(p['names']), p['sim'])
+    _v1_keys = {_pkey(p) for p in _v1_kept}
+    dup_loose_recovered = [p for p in _lab_items if _pkey(p) not in _v1_keys]
 
     # 空壳嫌疑（老大 11-13 数据包 B 类）：不是撞名问题——处理口径是补号或删除候选，
     # 删除归人（管家 boundary）。
@@ -214,6 +235,12 @@ def talent_healthcheck(conn):
     return {'total': len(rows), 'gaps': gaps, 'dup_sure': dup_sure,
             'dup_maybe': dup_maybe, 'dup_loose': dup_loose, 'stale': stale,
             'shells': shells,
+            'dup_loose_total': dup_loose_total,
+            'dup_loose_dropped': len(dup_loose_withheld),
+            'dup_loose_withheld': dup_loose_withheld,
+            'dup_loose_recovered': dup_loose_recovered,
+            'dup_loose_cap': DUP_LOOSE_MAX_REPORT,
+            'dup_loose_caliber': DUP_LOOSE_CALIBER,
             'shell_stats': {'shell': len(shells), 'total': len(rows)},
             'shell_rate': f'{len(shells)}/{len(rows)} '
                           f'({len(shells) / len(rows) * 100:.1f}%)'}

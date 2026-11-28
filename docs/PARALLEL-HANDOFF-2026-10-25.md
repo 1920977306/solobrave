@@ -13796,3 +13796,35 @@ SoloBrave 工具链之外的本机用户态进程（Kimi 桌面运行时内部�
   出口护栏双闸（今日余声行实证 insight 自由文本带「下沿」，结构化段正确）；层2 同批横向排序 3-5 积分/天；
   层3 归一。验收=明赫箱包测试题。**优先级队列默认 P3（写入口只有真人老大），实质 P2**。
 - 规则回归修复与本单 REPLACE 改法交叉，施工一次做对；两单验收互锚。
+
+## §211 达人库宽松口径 v2：已裁决 labeled 组不再被上报上限截断（2026-11-28 10:5x，管家 emp_talent_keeper）
+
+**起因**：11-28 每日体检例行复核，发现日报「宽松口径 20 组」少于库里真实对子数 21 组，
+且消失的恰是**已裁决组**——铁律 a（老大 11-13 裁决：labeled=same_team/same_person/unknown 的组
+必须带 labeled 前缀整组出现在日报，不得归入「待裁决」，否则等于逼老板对同一问题标第二次）
+被口径静默破坏。
+
+**实证**（工具自身口径复算，未手搓扫描）：
+- `tools/keeper_ops.py` 旧逻辑：`dup_loose.sort(key=lambda x: -x['sim'])` 后
+  `dup_loose = dup_loose[:DUP_LOOSE_MAX_REPORT]`（上限 20），**对全档统一截断**；
+- 全库真实对子 21 组，按 -sim 排序后第 21 位正是 `labeled·same_team`「潮奢箱包/新奢箱包集合」
+  （11-19 COACH 系矩阵，主管 Helen 11-18 指令所立 `talent_relations` 边）⇒ 被整组截掉；
+- 连带后果：上报数 20 少于真实 21＝**对老板说谎**；且该组在 11-27 日报里还在，
+  今日本该整组出现却消失（昨日有今日无，非人工裁决、非库变干净）。
+
+**改法**（`tools/keeper_ops.py`，达人档单条路径；商品档走独立 `goods_healthcheck()`，零影响）：
+- labeled（人已裁决）组**永不参与截断**；上限只护未裁决的噪音组；
+- 被上限挡下的组不静默丢弃 → 新增 `dup_loose_withheld` / `dup_loose_dropped`；
+- 新增 `dup_loose_recovered`＝旧口径会截掉、但铁律 a 要求必须整组出现的已裁决组
+  （**在工具里算准**：下游按 labeled 优先重排过顺序，反推旧口径截断位会算错——11-28 实测反推得 0、实为 1）；
+- 口径版本号 `dup_loose_caliber='v2_labeled_never_truncated'` 随 JSON 出，基线 JSON 落盘，
+  供日报自动披露口径变更（口径一变必须写进日报，否则会被读成「库变干净了」）。
+
+**口径影响**：宽松口径 20→21 组，其中 1 组系恢复已裁决对子、1 组系真新入库撞名
+（油米妈妈/糯米团子妈妈）；待裁决 14→15 组不受口径影响（待裁决组旧口径下也全在）。
+日报已按新口径出具并披露口径效应行。
+
+**验收**：`tests/test_keeper_ops.py` + `tests/test_talent_shell.py` 13 passed / 1 skipped（零回归，
+含「labeled 三对都在且都带前缀」「unknown 不降噪」等守卫）；11-28 日报
+`notif_19fe3fbf0f28` 落地核对：detail 1467 字逐字相等、`last_run_at`==通知 created_at、
+`last_run_summary` 逐字一致、zero_streak 未误增。
