@@ -13828,3 +13828,53 @@ SoloBrave 工具链之外的本机用户态进程（Kimi 桌面运行时内部�
 含「labeled 三对都在且都带前缀」「unknown 不降噪」等守卫）；11-28 日报
 `notif_19fe3fbf0f28` 落地核对：detail 1467 字逐字相等、`last_run_at`==通知 created_at、
 `last_run_summary` 逐字一致、zero_streak 未误增。
+
+## §211 璐妈妈改号全案——从人肉纠 20 字段到照单改管道（2026-11-28 20:2x ~ 11-29 00:4x，协调边）
+
+**起因**：老大在达人详情页留两条批注——①「这个达人已经改抖音号了」（旧号 lumama520）
+②「数据有点不对了」（平均件单价 0.0 一眼假）。
+
+**经过**（每步有实证）：
+1. **回搜管道撞坏**：`/square-lookup` 按名回搜报「Playwright Sync API inside the asyncio loop」
+   且**楔死 worker 任务线程**（worker-sentry 20:29/20:34 两轮病签→kick，case=dc_3995045a8241）。
+   已立案 `dq_707d41560a96`（建议升 P2：谁调谁杀 worker，哨兵兜底续命）。
+2. **老大给新号 Hanlulu16888888** → 登记流程：新号全库零占用；旧号值级引用全零
+   （product_talent_match 9 行按 talent_id 关联不断链；无租户绑定）；整行备份
+   `~/solobrave-backups/tal_lumama-rename-20261128.sql`；UPDATE douyin_id+douyin_uid 回读确认。
+3. **采集重放**（POST /api/talent-collects）→ 详情页双面板全采到（视觉提取 60 字段），
+   但 followers 走了「性别分布回填兜底」读出 **99**（真值 12.2 万就挂在头像旁没读）——
+   触发 server 双层护栏（server.py:29210 疑似坏采集：显式标记+≥10 倍差值），
+   **整单派生字段刷新被剥、核心字段遇「只补空不覆盖」——60 个好字段全部陪葬，写库为零**。
+   护栏立功实录：52.8 万没被刷成 99。
+4. **协调边四轮手改**（原则=截图确证才改、宁空勿假、半新半旧比全旧更害人）：
+   ①followers=122000 / rating=5.0 / name=璐妈妈🍂（老大确认+截图）
+   ②total_gmv=0（旧号作废）、monthly_settlement='100万-250万'、data_period 标注
+   ③直播族清真 0/空（live_gpm=0、live_ratio=0、video_ratio=100、avg_live_gmv=NULL、video_gpm=NULL）
+   ④「带货分析」tab 面板真值：average_price=**163.13**、total_shops=33、product_count=40
+   （动销口径；概览累计 131 落 total_products）、video_gpm=300（中值）+text='100-500'、
+   category/main_category=**服饰内衣**（新号 TOP1，旧「鞋靴箱包」作废）、fulfillment=5.0、
+   top_categories/top_brands（Fakeme 18.3% 等）。
+
+**四大发现**：
+- ①「改号→硬刷新」无合法路径：PUT 只补空+护栏防覆盖，旧数据失效时全管道无解
+  → 已写入 `dq_8443916b2c45`（P0 单）施工面：给「过期/换号」档配 admin 硬刷新通道。
+- ②**前端不接 monthly_settlement**：核心卡/匹配卡直读 total_gmv（inline-06.js 多直读点），
+  月结算区间采到了用户看不见 → 同入 P0 单：有月结算优先显示区间原文。
+- ③**平台是双面板结构我们没有**：带货分析 tab=直播面板 6 项+视频面板 6 项+核心 4 项
+  +类目/品牌 TOP5；我们 23 字段拍脑袋 → 已派单 `dq_2f75ef0886a9`
+  （16 项骨架逐项列清+璐妈妈 4 张截图为原型+followers 兜底 bug 同修+四条验收）。
+- ④采集 followers 兜底误触发（真值在场仍走回填）——并入 dq_2f75ef0886a9 同修，
+  修好后璐妈妈整单重放为验收。
+
+**待答（老大）**：旧号 lumama520 还存续吗？纯换号=档案口径已对齐；双号并行=需标主号/小号。
+
+**真值终态**（回读确认）：12.2 万粉 · 纯短视频（视频结算占比 95.06%）· 月结 100-250 万 ·
+客单 163.13 · 服饰内衣 TOP1 · Fakeme 深度绑定 · 三项评分全 5.0——界面刷新即见。
+
+**遗留字段**（等重放写回，勿手填）：video_gpm 区间真值、场均直播 GMV、合作店铺明细、
+平台达人 ID（platform_talent_id 仍空）。
+
+**元经验**：①质量标记体系（P0-1）不是锦上添花——璐妈妈案每个坑（旧值假数/半新半旧/
+区间装单值/0 与空不分）都是它要治的病。②「宁空勿假」执行到底：video_gpm 宁可空着
+也不编。③老大亲自纠 20 个字段这件事本身=第 0 关挂掉的另一种形态（系统说不出
+「这个人行不行」，只有一堆数）。
