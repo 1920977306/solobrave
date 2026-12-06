@@ -379,6 +379,24 @@ def vision_rings() -> list:
     else:
         _warn('识图链 套餐 API: .env 无 MINIMAX_CP_API_KEY → 该环跳过')
 
+    # ---- 环 0.5：Code 订阅 OAuth（Anthropic 协议）—— 2026-12-06 实锤可识图 ----
+    # ★ 璐妈妈重放案：minimax 开放平台 402 欠费 + kimi 429 双灭时，唯一活环。
+    #   旧结论「529 不读图」（10-22）已失效——当时探针认证头用错（x-api-key，
+    #   正解 Authorization: Bearer）。
+    try:
+        cstok = code_sub_token()
+        if cstok:
+            rings.append({'protocol': 'anthropic', 'base': CODE_SUB_BASE, 'key': cstok,
+                          'model': CODE_SUB_DEFAULT_MODEL, 'temp': 1.0,
+                          'auth': 'bearer', 'refresh': True,
+                          'vendor': VENDOR_MINIMAX,
+                          'pool': POOL_CODE_SUB,
+                          'max_tokens': 1500, 'label': 'code-sub'})
+        else:
+            _warn('识图链 Code 订阅: 无有效 accessToken → 该环跳过')
+    except Exception as e:                                    # noqa: BLE001
+        _warn(f'识图链 Code 订阅凭据读取失败: {e}')
+
     # ⚠️ 2026-10-26：原来的智谱 glm-4v-flash 识图环**已摘除**
     #   （老大拍板：智谱资源包只做知识库 embedding，不拿来做 LLM 对话）。
     #   ⇒ 识图链**独立服务商数 = 1（MiniMax）**，与文字链同口径。

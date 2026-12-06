@@ -536,8 +536,11 @@ def _fallback_cfgs():
 
     ★ 2026-10-22 改：同 `_text_fallback_cfgs`，改为共用 `vision_rings()`。
 
-    ⚠️ 识图环**不含** Code 订阅环：实测该通道的 Anthropic 协议读图返
-    529 overloaded_error（能力边界，不是配置问题）⇒ 别把它塞进识图环。
+    ★ 2026-12-06 更正：Code 订阅环**已加入**识图环（见 llm_channels.vision_rings
+    环 0.5），Anthropic /messages + Bearer 实测读图正常（璐妈妈重放案：
+    minimax 开放平台 402 欠费 + kimi 429 双灭时的唯一活环）。
+    旧结论「529 不读图」（10-22）已失效——当时探针认证头用错（x-api-key，
+    正解 Authorization: Bearer）。
     """
     return llm_channels.vision_rings()
 
@@ -639,26 +642,47 @@ def _vision_extract_fields(shots):
 
     merged = {}
 
-    def _try_vision(base, key, model, prompt, batch, temperature=0.0):
-        """单次 vision 调用，返回通过校验的字段 dict；无 JSON/调用失败抛异常。"""
-        imgs = []
-        for p in batch:
-            imgs.append({'type': 'image_url',
-                         'image_url': {'url': f'data:image/jpeg;base64,{_b64_img(p)}'}})
-        req = urllib.request.Request(
-            base + '/chat/completions',
-            data=json.dumps({
-                'model': model,
-                'messages': [{'role': 'user', 'content':
-                              [{'type': 'text', 'text': prompt}] + imgs}],
-                'temperature': temperature,
-            }).encode('utf-8'),
-            headers={'Content-Type': 'application/json',
-                     'Authorization': f'Bearer {key}'},
-            method='POST')
+    def _try_vision(base, key, model, prompt, batch, temperature=0.0,
+                    protocol='openai', max_tokens=1500):
+        """单次 vision 调用，返回通过校验的字段 dict；无 JSON/调用失败抛异常。
+        ★ 2026-12-06 支持 anthropic 协议（code-sub OAuth 环：/messages + Bearer，
+        OpenAI 协议在该通道 503 direct_route_not_configured，不可用）。"""
+        if protocol == 'anthropic':
+            blocks = [{'type': 'text', 'text': prompt}] + [
+                {'type': 'image', 'source': {'type': 'base64',
+                 'media_type': 'image/jpeg', 'data': _b64_img(p)}} for p in batch]
+            req = urllib.request.Request(
+                base + '/messages',
+                data=json.dumps({
+                    'model': model, 'max_tokens': max_tokens,
+                    'messages': [{'role': 'user', 'content': blocks}],
+                }).encode('utf-8'),
+                headers={'Content-Type': 'application/json',
+                         'Authorization': f'Bearer {key}',
+                         'anthropic-version': '2023-06-01'},
+                method='POST')
+        else:
+            imgs = []
+            for p in batch:
+                imgs.append({'type': 'image_url',
+                             'image_url': {'url': f'data:image/jpeg;base64,{_b64_img(p)}'}})
+            req = urllib.request.Request(
+                base + '/chat/completions',
+                data=json.dumps({
+                    'model': model,
+                    'messages': [{'role': 'user', 'content':
+                                  [{'type': 'text', 'text': prompt}] + imgs}],
+                    'temperature': temperature,
+                }).encode('utf-8'),
+                headers={'Content-Type': 'application/json',
+                         'Authorization': f'Bearer {key}'},
+                method='POST')
         with urllib.request.urlopen(req, timeout=300) as resp:
             data = json.loads(resp.read().decode())
-        content = (data.get('choices') or [{}])[0].get('message', {}).get('content') or ''
+        if protocol == 'anthropic':
+            content = ''.join(b.get('text', '') for b in (data.get('content') or []))
+        else:
+            content = (data.get('choices') or [{}])[0].get('message', {}).get('content') or ''
         # ★ 2026-10-27: 先剥 think 块再提 JSON。实锤 M3 视觉输出常带 <think> 推理草稿
         #   → _balanced_json 找不到 JSON → 整批被判失败（昨晚三次采集批7/8 连续中招，
         #   kimi 环关闭后无活环兜底，直接「放弃」丢一个 tab 的字段）。
@@ -707,15 +731,27 @@ def _vision_extract_fields(shots):
         for ring in _fallback_cfgs():
             fbase, fkey = ring['base'], ring['key']
             fmodel, ftemp = ring['model'], ring.get('temp', 1.0)
+            fproto = ring.get('protocol', 'openai')
+            fmax = ring.get('max_tokens', 1500)
             for attempt in (1, 2):
                 try:
-                    got = _try_vision(fbase, fkey, fmodel, prompt, batch, ftemp)
+                    got = _try_vision(fbase, fkey, fmodel, prompt, batch, ftemp,
+                                      protocol=fproto, max_tokens=fmax)
                     if got is not None:
                         if fmodel != 'moonshot-v1-8k-vision-preview':
                             log(f'  [LLM] 视觉提取批次{bidx}经 {fmodel} 完成')
                         return got
                 except Exception as e:
                     log(f'  [LLM] 视觉提取批次{bidx}({fmodel})第{attempt}次失败: {str(e)[:120]}')
+                    if ring.get('refresh') and '401' in str(e):
+                        try:
+                            import daren_bot.llm_channels as _lc
+                            _t = _lc.code_sub_token()
+                            if _t:
+                                fkey = _t
+                                log(f'  [LLM] 视觉提取批次{bidx} 401 → 已重读 code-sub 凭据重试')
+                        except Exception:
+                            pass
                     time.sleep(5)
         log(f'  [LLM] 视觉提取批次{bidx}放弃（非致命）')
         return {}
