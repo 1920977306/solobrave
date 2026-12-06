@@ -23838,9 +23838,10 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             #   跳过 suspect 护栏与只补空 merge，全字段新非空强写，旧值全部落历史表。
             _force = body.pop('__force_refresh', False) is True
             _overwrite = body.pop('__overwrite_mode', '') == 'collect'
-            if _force and not getattr(auth, 'is_admin', False):
-                self._send_json_error(403, '__force_refresh 仅管理员可用')
+            if (_force or _overwrite) and not getattr(auth, 'is_admin', False):
+                self._send_json_error(403, '__force_refresh/__overwrite_mode 仅管理员可用')
                 return
+            _suspect = False
             if _force:
                 logger.info(f'  [PUT-TALENT] {talent_id} 🔥 硬刷新（admin）：{len([k for k in body if not k.startswith(chr(95))])} 字段强写+留版本')
             else:
@@ -23851,7 +23852,10 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     logger.info(f'  [PUT-TALENT] {talent_id} 疑似坏采集：AI 派生文本刷新已拦截（原始留档照常落库）')
             # ★ fix/talent-full-sync: PUT merge 默认只补空值严禁覆盖 (老大硬约束)；
             #   例外①采集覆盖模式 __overwrite_mode='collect'；例外②__force_refresh（admin）。
-            existing = _merge_talent_only_empty(existing, body, overwrite=bool(_force or _overwrite))
+            #   ⚠️ 2026-12-06 加固：suspect 时覆盖模式自动降级回只补空——兜底值(如性别和99)
+            #   绝不能在覆盖模式下冲掉老真值（留档仍经 __refresh_fields 正常落库）。
+            existing = _merge_talent_only_empty(
+                existing, body, overwrite=bool((_force or _overwrite) and not _suspect))
             existing['id'] = talent_id
             existing['updated_at'] = int(time.time() * 1000)
             row = _dict_to_talent_row(existing)
