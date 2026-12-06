@@ -2285,6 +2285,11 @@ var _sb2TalentsShowArchived = false;
 /* feat/shell-quarantine 单4 2026-11-19: 空壳隔离区模式（API shells=only，互斥回收站） */
 var _sb2TalentsShowShells = false;
 var _sb2ShellCount = null;
+/* ★ feat/talent-tier 2026-12-06: 三层分层（派单-达人库分层与合作导入 一期骨架）
+   默认进 partner；回收站(status=archived)/空壳区模式发 tier 会把旧语义过滤空，这两种模式不发 */
+var _sb2TalentsTier = 'partner';
+var _sb2TalentsTierCounts = {partner: 0, prospect: 0, archived: 0};
+var _sb2TalentsPendingCount = 0;
 /* fix/page-size-fit 批注② 老大 20:01「画面铺满下面空一大截」: 页尺寸按容器实测动态算
    (仿商品库 _sb2PdsPageSize 思路, 但达人走服务端分页, 改 limit 后需重新拉取)
    行高/表头从已渲染 DOM 实测, 兜底 57/41; clamp 6..30 */
@@ -3006,6 +3011,8 @@ async function sb2TalentsLoad(){
   if (_sb2TalentsShowArchived) params.push('status=archived');
   // feat/shell-quarantine: 空壳隔离区模式（与回收站互斥，开关处保证）
   if (_sb2TalentsShowShells) params.push('shells=only');
+  // feat/talent-tier: 三层分层筛选（回收站/空壳区是旧 status/shells 语义，不发 tier 防互相过滤空）
+  if (!_sb2TalentsShowArchived && !_sb2TalentsShowShells) params.push('tier=' + _sb2TalentsTier);
   var url = '/api/talents?' + params.join('&');
   try {
     var resp = await apiFetch(url);
@@ -3017,6 +3024,9 @@ async function sb2TalentsLoad(){
     var data = await resp.json();
     var all = (data && Array.isArray(data.talents)) ? data.talents : [];
     _sb2TalentsAll = all;
+    /* feat/talent-tier: 三层徽标计数（服务端 tier_counts，只按 status 过滤） */
+    _sb2TalentsTierCounts = (data && data.tier_counts) || _sb2TalentsTierCounts;
+    sb2TalentsRenderTierTabs();
     /* feat/shell-quarantine: 空壳计数随响应来（服务端口径，前端不自己判） */
     _sb2ShellCount = (data && typeof data.shell_count === 'number') ? data.shell_count : null;
     /* 本请求无过滤参数, 服务端 facets 恒为全量 GROUP BY → 无条件覆盖全局快照
@@ -3038,6 +3048,8 @@ async function sb2TalentsLoad(){
     }
     /* hero 副标题/侧栏/表格/翻页/footer 一次本地重渲 (含不在当前页选中清理) */
     sb2TalentsRenderLocal();
+    /* feat/talent-tier: partner 空层必须给引导态，不能白屏（派单硬要求） */
+    sb2TalentsMaybeTierEmpty(all);
     /* ★ r39-P0: 启动匹配商品数并发池 — 只对当前页未 populate 的行, 翻页换页自行补 */
     sb2TalentsStartMatchCount(pageItems);
     sb2TalentsRefreshCollectBadge();
@@ -3132,7 +3144,164 @@ function sb2TalentsPatchMatchCell(tid, total){
 /* ★ MVP1: 入口 (切模块时调一次) */
 function sb2TalentsInit(){
   if (!_sb2TalentsLoaded) sb2TalentsLoad();
+  /* feat/talent-tier: 待确认队列红点（派单 §五.5：入口在达人库右上角，有未处理项显示红点） */
+  sb2TalentsRefreshPendingDot();
 }
+
+/* ============================================================
+ * feat/talent-tier 2026-12-06: 三层分层 + 合作导入 + 待确认队列
+ * 派单-达人库分层与合作导入.md 一期骨架；导入接口 /api/talents/import (admin)
+ * ============================================================ */
+function sb2TalentsRenderTierTabs(){
+  document.querySelectorAll('#sb2TalentsTierTabs .segmented-item').forEach(function(b){
+    b.classList.toggle('active', b.dataset.tier === _sb2TalentsTier);
+    var span = b.querySelector('span');
+    if (span){
+      var n = (_sb2TalentsTierCounts || {})[b.dataset.tier] || 0;
+      span.textContent = n ? ('(' + n + ')') : '';
+    }
+  });
+}
+
+function sb2TalentsSelectTier(tier){
+  if (_sb2TalentsTier === tier) return;
+  _sb2TalentsTier = tier;
+  _sb2TalentsPage = 1;
+  sb2TalentsRenderTierTabs();
+  sb2TalentsLoad();
+}
+
+/* partner 空层引导态（硬要求：不能白屏） */
+function sb2TalentsMaybeTierEmpty(all){
+  if (_sb2TalentsTier !== 'partner') return;
+  if (all && all.length) return;
+  var tbody = document.getElementById('sb2TalentsTbody');
+  if (!tbody) return;
+  var n = (_sb2TalentsTierCounts && _sb2TalentsTierCounts.prospect) || 0;
+  tbody.innerHTML = '<tr><td colspan="12"><div class="sb2-tier-empty">'
+    + '<div class="sb2-tier-empty-icon">🤝</div>'
+    + '<div class="sb2-tier-empty-title">合作过的达人还没导入</div>'
+    + '<div class="sb2-tier-empty-sub">当前库里 <b>' + n + '</b> 位是采集来的候选达人</div>'
+    + '<div class="sb2-tier-empty-actions">'
+    + '<button class="sb2-talents-btn sb2-talents-btn-primary" onclick="sb2TalentsPickImportCsv()">导入合作达人</button>'
+    + '<button class="sb2-talents-btn" onclick="sb2TalentsSelectTier(\'prospect\')">先看看候选池</button>'
+    + '</div></div></td></tr>';
+}
+
+/* 导入合作达人：隐藏 file input → 读 CSV 文本 → POST /api/talents/import */
+function sb2TalentsPickImportCsv(){
+  var f = document.getElementById('sb2TalentsImportFile');
+  if (f) f.click();
+}
+
+function sb2TalentsOnImportFile(inp){
+  var file = inp.files && inp.files[0];
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function(){
+    apiFetch('/api/talents/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csv: String(reader.result || ''), label: file.name })
+    }).then(function(r){
+      return r.json().then(function(d){ return { ok: r.ok, d: d }; });
+    }).then(function(res){
+      if (res.ok){
+        showToast('导入完成：新建 ' + res.d.created + ' · 更新 ' + res.d.updated + ' · 待确认 ' + res.d.pending);
+        sb2TalentsLoad();
+        sb2TalentsRefreshPendingDot();
+      } else {
+        showToast('导入失败: ' + ((res.d && (res.d.error || res.d.message)) || res.d), 'warning');
+      }
+    }).catch(function(e){
+      showToast('导入失败: ' + (e && e.message || e), 'warning');
+    });
+  };
+  reader.readAsText(file, 'utf-8');
+  inp.value = '';
+}
+
+/* 待确认队列弹层 */
+function sb2TalentsTogglePendingPop(){
+  var pop = document.getElementById('sb2TalentsPendingPop');
+  if (!pop) return;
+  if (pop.style.display === 'none' || !pop.style.display){
+    pop.style.display = 'block';
+    sb2TalentsLoadPending();
+  } else {
+    pop.style.display = 'none';
+  }
+}
+
+async function sb2TalentsLoadPending(){
+  var body = document.getElementById('sb2TalentsPendingBody');
+  if (!body) return;
+  body.innerHTML = '<div style="padding:16px;color:#888;font-size:13px;">载入中…</div>';
+  try {
+    var r = await apiFetch('/api/talents/import-pending');
+    var d = await r.json();
+    var items = d.pending || [];
+    _sb2TalentsPendingCount = d.unresolved_count || 0;
+    sb2TalentsRenderPendingDot();
+    if (!items.length){
+      body.innerHTML = '<div style="padding:16px;color:#888;font-size:13px;">没有待确认项</div>';
+      return;
+    }
+    body.innerHTML = items.map(function(p){
+      var raw = p.raw_row || {};
+      var sameIds = raw._same_name_ids || [];
+      return '<div style="padding:10px 14px;border-bottom:1px solid var(--sb2-border,#eee);font-size:13px;">'
+        + '<div><b>' + sb2TalentsEsc(raw.name || '(无昵称)') + '</b> '
+        + '<span style="color:#888;">' + sb2TalentsEsc(raw.douyin_id || '无抖音号') + '</span> '
+        + '<span class="sb2-tier-pending-reason">' + sb2TalentsEsc(p.reason) + '</span></div>'
+        + (p.reason === '疑似同人'
+            ? '<div style="color:#b26a00;font-size:12px;margin-top:4px;">库内同昵称：' + sb2TalentsEsc(sameIds.join(', ')) + '（宁可留两条让人判断，不自动合并）</div>'
+            : '')
+        + '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">'
+        + (raw.douyin_id ? '<button class="sb2-talents-btn" onclick="sb2TalentsResolvePending(' + p.id + ',\'confirm_create\')">确认新建</button>' : '')
+        + (p.reason === '疑似同人' && sameIds.length
+            ? '<button class="sb2-talents-btn" onclick="sb2TalentsResolvePending(' + p.id + ',\'merge:' + sb2TalentsEsc(sameIds[0]) + '\')">合并到已有</button>'
+            : '')
+        + '<button class="sb2-talents-btn" onclick="sb2TalentsResolvePending(' + p.id + ',\'discard\')">丢弃</button>'
+        + '</div></div>';
+    }).join('');
+  } catch (e) {
+    body.innerHTML = '<div style="padding:16px;color:#e5484d;font-size:13px;">载入失败</div>';
+  }
+}
+
+function sb2TalentsResolvePending(id, action){
+  apiFetch('/api/talents/import-pending/resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: id, action: action })
+  }).then(function(r){
+    return r.json().then(function(d){ return { ok: r.ok, d: d }; });
+  }).then(function(res){
+    if (res.ok) showToast('已处理');
+    else showToast('处理失败: ' + ((res.d && res.d.error) || ''), 'warning');
+    sb2TalentsLoadPending();
+    sb2TalentsRefreshPendingDot();
+    sb2TalentsLoad();
+  });
+}
+
+function sb2TalentsRenderPendingDot(){
+  var dot = document.getElementById('sb2TalentsPendingDot');
+  if (dot) dot.style.display = _sb2TalentsPendingCount > 0 ? '' : 'none';
+  var btn = document.getElementById('sb2TalentsPendingBtnCount');
+  if (btn) btn.textContent = _sb2TalentsPendingCount > 0 ? String(_sb2TalentsPendingCount) : '';
+}
+
+async function sb2TalentsRefreshPendingDot(){
+  try {
+    var r = await apiFetch('/api/talents/import-pending');
+    var d = await r.json();
+    _sb2TalentsPendingCount = d.unresolved_count || 0;
+    sb2TalentsRenderPendingDot();
+  } catch (e) { /* 非致命：红点保持上次数 */ }
+}
+
 
 /* ============================================================
  * r39-P0: 达人侧 AI 匹配弹窗 (项 2 + 项 4 接线)

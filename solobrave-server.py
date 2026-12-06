@@ -68,6 +68,10 @@ except KeyError:
 # V3 商品评分模型（达人选品意愿 + 带货效果两层漏斗）
 import v3_scorer as v3
 
+# ★ feat/talent-tier: 达人库分层(partner/prospect/archived) + 合作导入唯一事实来源
+#   派单-达人库分层与合作导入.md（2026-12-06 一期骨架）；纯函数模块，tests 直测
+import talent_tier as _talent_tier
+
 # 知识库服务（分段向量化 + 全局公共，独立模块避免循环导入）
 import knowledge_service as ks
 import kb_conflict_service
@@ -4686,6 +4690,9 @@ def init_db():
             )
         ''')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_tfh_talent ON talent_field_history(talent_id, changed_at)')
+        # ★ feat/talent-tier (2026-12-06): 分层骨架 — tier 列 + tier_history/import_pending/
+        #   import_batches 三表 + 存量回填 prospect + 璐妈妈旧号归档桩。全部幂等。
+        _talent_tier.ensure_tier_schema(conn)
         # 兼容旧表：补充 talents 可能缺失的新列
         for _talent_col, _talent_dtype in [
             ('avatar', "TEXT DEFAULT ''"), ('douyin_id', "TEXT DEFAULT ''"), ('real_name', "TEXT DEFAULT ''"),
@@ -6331,6 +6338,19 @@ def _talent_row_to_dict(row):
         'createdAt': _safe_row_get('created_at'),
         'updatedAt': _safe_row_get('updated_at'),
         'created_by': _safe_row_get('created_by') or '',
+        # ★ feat/talent-tier (2026-12-06): 分层 + 合作字段透传（缺列容错，老库老行默认 prospect）
+        'tier': _safe_row_get('tier') or 'prospect',
+        'tier_changed_at': _safe_row_get('tier_changed_at') or '',
+        'first_coop_at': _safe_row_get('first_coop_at') or '',
+        'last_coop_at': _safe_row_get('last_coop_at') or '',
+        'coop_order_count': _safe_row_get('coop_order_count') if _safe_row_get('coop_order_count') is not None else 0,
+        'coop_gmv': _safe_row_get('coop_gmv') if _safe_row_get('coop_gmv') is not None else 0,
+        'coop_settle': _safe_row_get('coop_settle') if _safe_row_get('coop_settle') is not None else 0,
+        'coop_categories': _json_col('coop_categories', []),
+        'coop_products': _json_col('coop_products', []),
+        'coop_status': _safe_row_get('coop_status') or '',
+        'contact_wechat': _safe_row_get('contact_wechat') or '',
+        'contact_note': _safe_row_get('contact_note') or '',
     }
 
 
@@ -10510,6 +10530,13 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/talents/search':
             self._handle_search_talents()
             return
+        # ★ feat/talent-tier: 待确认队列 + 导入批次（精确路由必须在 /api/talents/ startswith 之前）
+        if path == '/api/talents/import-pending':
+            self._handle_get_talent_import_pending()
+            return
+        if path == '/api/talents/import-batches':
+            self._handle_get_talent_import_batches()
+            return
         # ★ feat/talent-collect-queue: AI 采集队列查询 (?status=pending 过滤)
         if path == '/api/talent-collects':
             self._handle_get_talent_collects()
@@ -11239,6 +11266,10 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/talents/sync-feishu':
             self._handle_sync_feishu_talents()
             return
+        # ★ feat/talent-tier: 合作达人导入（admin-only；CSV 文本或行数组 JSON）
+        if path == '/api/talents/import':
+            self._handle_post_talent_import()
+            return
         if path == '/api/user/feishu-config':
             self._handle_save_feishu_config()
             return
@@ -11259,6 +11290,10 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 return
             if len(parts) == 2 and parts[1] == 'restore':
                 self._handle_restore_talent(parts[0])
+                return
+            # ★ feat/talent-tier: 待确认队列处理（确认新建/合并/丢弃）
+            if len(parts) == 2 and parts[0] == 'import-pending' and parts[1] == 'resolve':
+                self._handle_post_talent_import_pending_resolve()
                 return
 
         # Product API
@@ -23137,6 +23172,9 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         rating = query.get('rating', [''])[0].upper()  # 评级筛选：A/B/C/D/'NONE'(空值)
         status = query.get('status', ['active'])[0]
         include_demo = query.get('include_demo', ['0'])[0] == '1'
+        # ★ feat/talent-tier: 分层筛选（partner/prospect/archived；空=不按 tier 过滤，
+        #   兼容旧调用方）。达人库主界面默认只给 partner（派单一期）。
+        tier = query.get('tier', [''])[0]
         offset = int(query.get('offset', ['0'])[0])
         limit = int(query.get('limit', ['50'])[0])
         # ★ P2-① 空壳隔离：默认排除空壳（不混正常列表）；shells=only 只看空壳；shells=all 全量
@@ -23181,6 +23219,9 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             if q:
                 sql += " AND (LOWER(name) LIKE ? OR LOWER(douyin_id) LIKE ? OR LOWER(bio) LIKE ?)"
                 params.extend([f'%{q}%', f'%{q}%', f'%{q}%'])
+            if tier:
+                sql += " AND COALESCE(tier, 'prospect') = ?"
+                params.append(tier)
             # ★ fix/talents-sort: 状态权重排序
             #   已合作 > 试投中 > 待联系 > 休息 > 黑名单 (沉底)
             #   二级按 total_gmv DESC (兜底近30天 GMV), 三级 followers DESC
@@ -23248,6 +23289,31 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     conn2.close()
             except Exception:
                 shell_count = None
+        # ★ feat/talent-tier: 三层 tab 徽标计数（只按 status 过滤，跟当前筛选无关，
+        #   跟 facets 同口径思路；COALESCE 兼容老行）
+        tier_counts = {'partner': 0, 'prospect': 0, 'archived': 0}
+        try:
+            conn3 = _db_conn()
+            try:
+                _tcsql = "SELECT COALESCE(tier, 'prospect') AS t, COUNT(*) AS n FROM talents"
+                _tcparams = []
+                if status:
+                    if include_demo and status == 'active':
+                        _tcsql += " WHERE (status = ? OR status = 'demo')"
+                        _tcparams.append(status)
+                    else:
+                        _tcsql += " WHERE status = ?"
+                        _tcparams.append(status)
+                else:
+                    _tcsql += " WHERE COALESCE(status, 'active') != 'archived'"
+                _tcsql += " GROUP BY t"
+                for _tc in conn3.execute(_tcsql, _tcparams).fetchall():
+                    if _tc['t'] in tier_counts:
+                        tier_counts[_tc['t']] = _tc['n']
+            finally:
+                conn3.close()
+        except Exception:
+            pass
         self._send_json(200, {
             'talents': talents,
             'total': total,
@@ -23255,6 +23321,7 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             'limit': limit,
             'shell_count': shell_count,
             'shells_mode': shells or 'exclude',
+            'tier_counts': tier_counts,
             'facets': {
                 'rating': facets_rating,
                 'category': facets_category,
@@ -25296,6 +25363,124 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         self._send_json(200, {'talent_id': talent_id, 'history': [
             {'field': r['field'], 'old_value': r['old_value'], 'new_value': r['new_value'],
              'source': r['source'], 'changed_at': r['changed_at']} for r in rows]})
+
+    # ── ★ feat/talent-tier (2026-12-06): 合作导入 + 待确认队列 + 批次 ──
+    def _handle_post_talent_import(self):
+        """POST /api/talents/import — 合作达人导入（admin-only，一期骨架不导真数据）。
+        body: {"csv": "<11列模板CSV文本>"} 或 {"rows": [{抖音号/昵称/...}, ...], "label": "..."}
+        幂等：同文件导第二次全走「更新」；去重按抖音号；冲突分流进待确认队列。"""
+        auth = _authenticate(self.headers, self.client_address[0], self)
+        if not auth.is_authenticated:
+            self._send_auth_error(auth.error, auth.status)
+            return
+        err, status = _require_admin(auth)
+        if err:
+            self._send_auth_error(err, status)
+            return
+        try:
+            body = self._read_body()
+        except Exception:
+            body = {}
+        csv_text = (body.get('csv') or '').strip()
+        rows = body.get('rows') or []
+        label = (body.get('label') or '').strip()
+        if csv_text:
+            rows, ignored = _talent_tier.parse_import_csv(csv_text)
+        else:
+            ignored = 0
+        if not rows:
+            self._send_json_error(400, '没有可导入的行（需要 csv 文本或 rows 数组）')
+            return
+        conn = _db_conn()
+        try:
+            stats = _talent_tier.import_partner_rows(conn, rows, label, auth.user_id)
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            logger.error(f'  [Talents] import failed: {e}')
+            self._send_json_error(500, f'导入失败: {e}')
+            return
+        finally:
+            conn.close()
+        stats['ignored'] = ignored
+        self._send_json(200, stats)
+
+    def _handle_get_talent_import_pending(self):
+        """GET /api/talents/import-pending — 待确认队列（默认只看未处理）"""
+        auth = _authenticate(self.headers, self.client_address[0], self)
+        if not auth.is_authenticated:
+            self._send_auth_error(auth.error, auth.status)
+            return
+        if not self._require_module_permission(auth, 'influencers'): return
+        query = parse_qs(urlparse(self.path).query)
+        include_resolved = query.get('all', ['0'])[0] == '1'
+        conn = _db_conn()
+        try:
+            items = _talent_tier.list_pending(conn, include_resolved)
+        finally:
+            conn.close()
+        for it in items:
+            try:
+                it['raw_row'] = json.loads(it['raw_row'])
+            except Exception:
+                pass
+        self._send_json(200, {
+            'pending': [it for it in items if not it.get('resolved')],
+            'unresolved_count': sum(1 for it in items if not it.get('resolved')),
+        })
+
+    def _handle_post_talent_import_pending_resolve(self):
+        """POST /api/talents/import-pending/resolve — body: {"id": N, "action": "confirm_create"|"merge:<talent_id>"|"discard"}"""
+        auth = _authenticate(self.headers, self.client_address[0], self)
+        if not auth.is_authenticated:
+            self._send_auth_error(auth.error, auth.status)
+            return
+        err, status = _require_admin(auth)
+        if err:
+            self._send_auth_error(err, status)
+            return
+        try:
+            body = self._read_body()
+        except Exception:
+            body = {}
+        pending_id = body.get('id')
+        action = (body.get('action') or '').strip()
+        if not pending_id or not action:
+            self._send_json_error(400, '需要 id 和 action')
+            return
+        conn = _db_conn()
+        try:
+            result = _talent_tier.resolve_pending(conn, pending_id, action, auth.user_id)
+            if result.get('ok'):
+                conn.commit()
+            else:
+                conn.rollback()
+        except Exception as e:
+            conn.rollback()
+            logger.error(f'  [Talents] pending resolve failed: {e}')
+            self._send_json_error(500, f'处理失败: {e}')
+            return
+        finally:
+            conn.close()
+        if not result.get('ok'):
+            self._send_json_error(400, result.get('error', '处理失败'))
+            return
+        self._send_json(200, result)
+
+    def _handle_get_talent_import_batches(self):
+        """GET /api/talents/import-batches — 导入批次记录（最新 50 条）"""
+        auth = _authenticate(self.headers, self.client_address[0], self)
+        if not auth.is_authenticated:
+            self._send_auth_error(auth.error, auth.status)
+            return
+        if not self._require_module_permission(auth, 'influencers'): return
+        conn = _db_conn()
+        try:
+            rows = conn.execute(
+                'SELECT * FROM talent_import_batches ORDER BY created_at DESC LIMIT 50').fetchall()
+        finally:
+            conn.close()
+        self._send_json(200, {'batches': [dict(r) for r in rows]})
 
     def _handle_get_talent_products(self, talent_id):
         """GET /api/talents/:id/products — 达人匹配商品列表"""
