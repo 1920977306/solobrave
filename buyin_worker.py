@@ -472,7 +472,9 @@ _VISION_TAB_PROMPTS = {
         'tags(主页标签pill数组,如["潜力合作","回复率高"]) '
         'bio(主页左侧达人简介全文) agency(主页左侧签约机构,显示"暂无"则null) '
         'related_company(主页左侧关联企业) '
-        'fulfillment_score(履约分数字) rating_score(左侧带货评价总分数字)。' + _VISION_IRON
+        'fulfillment_score(履约分数字) rating_score(左侧带货评价总分数字) '
+        'followers(主页左侧资料卡头部粉丝数,如"12.2万粉丝"务必换算成整数如122000) '
+        'total_products(本tab带货数据卡的"带货商品总数"整数,以此为准勿取其他tab口径)。' + _VISION_IRON
     ),
     '带货分析': (
         '读巨量百应达人详情页【带货分析】tab截图。提取：'
@@ -2546,6 +2548,43 @@ def _normalize_fields(fields):
     return out
 
 
+def _followers_is_missing(fields) -> bool:
+    """followers 缺失/哨兵零/非数字字符串 = 需要兜底链补救（公共判定）。"""
+    f = (fields or {}).get('followers')
+    return (f is None or (isinstance(f, (int, float)) and f <= 0)
+            or (isinstance(f, str) and not f.strip().isdigit()))
+
+
+def _read_followers_from_dom(tabs_dom):
+    """★ fix/2026-12-06 璐妈妈案：详情页左侧面板「12.2万粉丝」确定性直读。
+    事故：LLM 提取与视觉提取双双漏掉头部粉丝数，_fill_missing_fields 拿
+    粉丝分析 tab 的性别百分比求和回填出 99（真值 12.2 万就在页头）。
+    层级：本函数(页头确定性 regex) → 视觉概览 prompt → 性别和兜底(仍 suspect)。
+    只信「数字+万+粉丝」紧邻格式或千分位纯计数；解析不到返回 None。"""
+    try:
+        text = '\n'.join(str(v) for v in (tabs_dom or {}).values())
+        if not text.strip():
+            return None
+        m = re.search(r'([\d.]+)\s*万\s*粉丝', text)
+        if m:
+            wan = float(m.group(1))
+            if 0 < wan < 100000:
+                return int(wan * 10000)
+        m = re.search(r'([\d,]{3,})\s*粉丝', text)
+        if m:
+            n = int(m.group(1).replace(',', ''))
+            if 0 < n < 1000000000:
+                return n
+        m = re.search(r'粉丝[^\d.\u4e00-\u9fff]{0,6}([\d,]{3,})', text)
+        if m:
+            n = int(m.group(1).replace(',', ''))
+            if 0 < n < 1000000000:
+                return n
+    except Exception:
+        return None
+    return None
+
+
 def _fill_missing_fields(fields):
     """LLM 提取漏字段时兜底：
     - followers 缺失/为0 且 fan_gender 是数值字典 → 用性别分布求和回填
@@ -2554,9 +2593,7 @@ def _fill_missing_fields(fields):
     调用方应打 __suspect_cache 标记，让服务端跳过派生文本刷新
     （fix/suspect-cache-guard 2026-11-03 hlb725 实锤：缓存页整组旧数据重写了 ai_analysis）。"""
     try:
-        f = fields.get('followers')
-        if (f is None or (isinstance(f, (int, float)) and f <= 0)
-                or (isinstance(f, str) and not f.strip().isdigit())):
+        if _followers_is_missing(fields):
             fg = fields.get('fan_gender')
             if isinstance(fg, str):
                 fg = json.loads(fg)
@@ -5650,7 +5687,15 @@ def _run_collect_impl(row):
                 [p.get('detail_text', '')[:500] for p in material['top_products']],
                 ensure_ascii=False)
         log(f'[Job] {cid} 提取完成: {list(fields.keys())[:12]}…')
-        suspect_cache = _fill_missing_fields(fields)
+        # ★ fix/2026-12-06 璐妈妈案：详情页有真值绝不走兜底 —— 页头「X万粉丝」确定性
+        #   直读优先；读不到才退回性别和回填（仍打 __suspect_cache 标）。
+        _dom_fw = _read_followers_from_dom(material.get('tabs_dom'))
+        if _dom_fw and _followers_is_missing(fields):
+            fields['followers'] = _dom_fw
+            suspect_cache = False
+            log(f'[Job] {cid} followers 详情页头部直读: {_dom_fw}（不走兜底）')
+        else:
+            suspect_cache = _fill_missing_fields(fields)
         if suspect_cache:
             log(f'[Job] {cid} ⚠️ followers 走了回填兜底（疑似平台缓存页/坏采集），'
                 f'本次 PUT 将带 __suspect_cache 标记，派生文本不刷新')
@@ -5692,7 +5737,9 @@ def _run_collect_impl(row):
                 #   服务端有白名单双保险，核心事实字段（followers/GMV…）刷不动。
                 # ★ fix/suspect-cache-guard: followers 走了回填兜底 = 疑似缓存页坏采集，
                 #   打标让服务端跳过派生文本（ai_analysis/notes…）刷新，保留旧文本。
-                _put_body = {**fields, '__refresh_fields': ['notes', 'ai_summary', 'ai_analysis',
+                # ★ 2026-12-06 老大拍板：采集写库改覆盖留版本（__overwrite_mode='collect'），
+                #   旧值非空被覆盖时由服务端落 talent_field_history 历史表。
+                _put_body = {**fields, '__overwrite_mode': 'collect', '__refresh_fields': ['notes', 'ai_summary', 'ai_analysis',
                                                             'ai_reason', 'ai_rating', 'ai_tags',
                                                             'name',
                                                             # 原始留档同 notes 语义 = 最近一次采集，

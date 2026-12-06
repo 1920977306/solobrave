@@ -4672,6 +4672,20 @@ def init_db():
                 updated_at INTEGER
             )
         ''')
+        # ★ 2026-12-06 覆盖留版本（老大拍板）：字段级历史表。
+        #   覆盖模式/硬刷新把旧值非空字段改成新值时，旧值落此表，可查可回溯。
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS talent_field_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                talent_id TEXT NOT NULL,
+                field TEXT NOT NULL,
+                old_value TEXT,
+                new_value TEXT,
+                source TEXT DEFAULT '',
+                changed_at INTEGER
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_tfh_talent ON talent_field_history(talent_id, changed_at)')
         # 兼容旧表：补充 talents 可能缺失的新列
         for _talent_col, _talent_dtype in [
             ('avatar', "TEXT DEFAULT ''"), ('douyin_id', "TEXT DEFAULT ''"), ('real_name', "TEXT DEFAULT ''"),
@@ -10533,6 +10547,9 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     # ★ r78-④: GET /api/talents/:id/knowledge-events — 达人关联知识库事件 (drawer tab 7)
                     if parts[1] == 'knowledge-events':
                         self._handle_get_talent_knowledge_events(talent_id)
+                        return
+                    if parts[1] == 'history':
+                        self._handle_get_talent_history(talent_id)
                         return
                 self._handle_get_talent(rest)
             return
@@ -23816,14 +23833,25 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json_error(404, 'Talent not found')
                 return
             existing = _talent_row_to_dict(row)
-            # ★ fix/suspect-cache-guard: 疑似坏采集（平台缓存页/粉丝量级突变）时，
-            #   剔除派生文本刷新 —— 宁可保留旧文本，不可写出与行内真值矛盾的报告。
-            body, _suspect = _guard_suspect_refresh(body, existing)
-            if _suspect:
-                logger.info(f'  [PUT-TALENT] {talent_id} 疑似坏采集：派生文本刷新已拦截（ai_analysis/notes 等保留旧值）')
-            # ★ fix/talent-full-sync: PUT merge 只补空值严禁覆盖 (老大硬约束)
-            # 之前 existing.update(body) 无脑覆盖, 导致已有核心数据 (followers/total_gmv/video_gpm) 被冲掉
-            existing = _merge_talent_only_empty(existing, body)
+            _before = dict(existing)  # ★ 2026-12-06 覆盖留版本：merge 前快照，diff 落历史表
+            # ★ 2026-12-06 硬刷新通道（老大拍板）：__force_refresh 只认 admin ——
+            #   跳过 suspect 护栏与只补空 merge，全字段新非空强写，旧值全部落历史表。
+            _force = body.pop('__force_refresh', False) is True
+            _overwrite = body.pop('__overwrite_mode', '') == 'collect'
+            if _force and not getattr(auth, 'is_admin', False):
+                self._send_json_error(403, '__force_refresh 仅管理员可用')
+                return
+            if _force:
+                logger.info(f'  [PUT-TALENT] {talent_id} 🔥 硬刷新（admin）：{len([k for k in body if not k.startswith(chr(95))])} 字段强写+留版本')
+            else:
+                # ★ fix/suspect-cache-guard: 疑似坏采集（平台缓存页/粉丝量级突变）时，
+                #   字段级剔除派生文本刷新 —— 宁可保留旧文本，不可写出与行内真值矛盾的报告。
+                body, _suspect = _guard_suspect_refresh(body, existing)
+                if _suspect:
+                    logger.info(f'  [PUT-TALENT] {talent_id} 疑似坏采集：AI 派生文本刷新已拦截（原始留档照常落库）')
+            # ★ fix/talent-full-sync: PUT merge 默认只补空值严禁覆盖 (老大硬约束)；
+            #   例外①采集覆盖模式 __overwrite_mode='collect'；例外②__force_refresh（admin）。
+            existing = _merge_talent_only_empty(existing, body, overwrite=bool(_force or _overwrite))
             existing['id'] = talent_id
             existing['updated_at'] = int(time.time() * 1000)
             row = _dict_to_talent_row(existing)
@@ -23832,6 +23860,21 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 tuple(row[c] for c in _TALENT_SYNC_COLUMNS) + (talent_id,)
             )
             conn.commit()
+            # ★ 2026-12-06 覆盖留版本：旧值非空且被改成不同新值的字段，逐字段落历史表。
+            _hist_src = 'force_refresh' if _force else ('collect_overwrite' if _overwrite else 'put_merge')
+            _hist = [k for k in _TALENT_SYNC_COLUMNS
+                     if k in body and _before.get(k) not in (None, '', 0)
+                     and existing.get(k) != _before.get(k)]
+            if _hist:
+                conn.executemany(
+                    'INSERT INTO talent_field_history (talent_id, field, old_value, new_value, source, changed_at)'
+                    ' VALUES (?,?,?,?,?,?)',
+                    [(talent_id, k,
+                      json.dumps(_before.get(k), ensure_ascii=False, default=str),
+                      json.dumps(existing.get(k), ensure_ascii=False, default=str),
+                      _hist_src, int(time.time() * 1000)) for k in _hist])
+                conn.commit()
+                logger.info(f'  [PUT-TALENT] {talent_id} 留版本 {len(_hist)} 字段（{_hist_src}）')
             if row.get('group_id'):
                 _update_brand_product_stats(conn, row['group_id'])
                 conn.commit()
@@ -25230,6 +25273,25 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         finally:
             conn.close()
         self._send_json(200, {'product_id': product_id, 'talents': talents, 'total': len(talents)})
+
+    def _handle_get_talent_history(self, talent_id):
+        """GET /api/talents/:id/history — 字段级历史版本（覆盖留版本的查询口，老大验收道）。"""
+        auth = _authenticate(self.headers, self.client_address[0], self)
+        if not auth.is_authenticated:
+            self._send_auth_error(auth.error, auth.status)
+            return
+        if not self._require_module_permission(auth, 'influencers'): return
+        conn = _db_conn()
+        try:
+            rows = conn.execute(
+                'SELECT field, old_value, new_value, source, changed_at'
+                ' FROM talent_field_history WHERE talent_id = ?'
+                ' ORDER BY changed_at DESC LIMIT 200', (talent_id,)).fetchall()
+        finally:
+            conn.close()
+        self._send_json(200, {'talent_id': talent_id, 'history': [
+            {'field': r['field'], 'old_value': r['old_value'], 'new_value': r['new_value'],
+             'source': r['source'], 'changed_at': r['changed_at']} for r in rows]})
 
     def _handle_get_talent_products(self, talent_id):
         """GET /api/talents/:id/products — 达人匹配商品列表"""
@@ -29199,6 +29261,14 @@ _TALENT_REFRESHABLE_DERIVED = frozenset({
     'name',
 })
 
+# ★ fix/2026-12-06 字段级护栏剥离集（璐妈妈案 11-28 实锤）：suspect 时只拦这 6 件
+#   AI 派生文本（内嵌可疑 followers 数字，保留旧文本是对的）；ocr_raw_fields/
+#   top_products/name 是本次采集的原始留档与核验真名——诊断证据必须落库，
+#   整单级剥离曾把 69 键留档一起挡掉（60 字段好数据陪葬），方向反了。
+_SUSPECT_STRIP_FIELDS = frozenset({
+    'notes', 'ai_summary', 'ai_analysis', 'ai_reason', 'ai_rating', 'ai_tags',
+})
+
 
 def _guard_suspect_refresh(body, existing):
     """★ fix/suspect-cache-guard (2026-11-03 实锤 hlb725)：疑似坏采集时，禁止按本次数据刷新派生文本。
@@ -29235,11 +29305,13 @@ def _guard_suspect_refresh(body, existing):
     if not refresh:
         return body, True
     body = dict(body)
-    body['__refresh_fields'] = [k for k in refresh if k not in _TALENT_REFRESHABLE_DERIVED]
+    # ★ fix/2026-12-06 字段级护栏：只剥 AI 派生文本（_SUSPECT_STRIP_FIELDS），
+    #   原始留档 ocr_raw_fields/top_products 与核验真名 name 照常落库。
+    body['__refresh_fields'] = [k for k in refresh if k not in _SUSPECT_STRIP_FIELDS]
     return body, True
 
 
-def _merge_talent_only_empty(existing, body):
+def _merge_talent_only_empty(existing, body, overwrite=False):
     """★ fix/talent-full-sync: PUT merge — 只补空值, 严禁覆盖已有数据.
 
     老大硬约束: 已有非空值绝不被 PUT 覆盖, 防止 PUT 把已有核心数据冲掉.
@@ -29285,13 +29357,16 @@ def _merge_talent_only_empty(existing, body):
         refresh = [refresh]
     refresh = set(refresh) & _TALENT_REFRESHABLE_DERIVED
     for k, v in body.items():
-        if k in ('id', 'updated_at', '__refresh_fields'):
+        if k in ('id', 'updated_at') or k.startswith('__'):
             continue
         if _is_empty(v):
             continue  # 新值空, 不覆盖
         existing_val = merged.get(k)
         if _is_empty(existing_val):
             merged[k] = v  # 老值空, 用新值补
+        elif overwrite:
+            merged[k] = v  # ★ 2026-12-06 覆盖模式（老大拍板）：新非空胜；
+            #   旧值由 PUT 调用方落 talent_field_history（覆盖必留版本）。
         elif k in refresh:
             merged[k] = v  # ★ 显式声明刷新该派生字段（白名单内）
         # else: 老值非空, 保留老值 (不覆盖) — 老大硬约束
