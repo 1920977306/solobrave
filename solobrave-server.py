@@ -72,6 +72,7 @@ import v3_scorer as v3
 #   派单-达人库分层与合作导入.md（2026-12-06 一期骨架）；纯函数模块，tests 直测
 import talent_tier as _talent_tier
 import field_marks as _field_marks
+import talent_verdict as _talent_verdict
 
 # 知识库服务（分段向量化 + 全局公共，独立模块避免循环导入）
 import knowledge_service as ks
@@ -23242,6 +23243,8 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     "id ASC")
             rows = conn.execute(sql, params).fetchall()
             talents = [_talent_row_to_dict(r) for r in rows]
+            # P0-2：同一连接批量读字段来源；只附加结论，不改库值和既有返回字段。
+            _talent_verdict.attach_list_verdicts(conn, talents)
         finally:
             conn.close()
         # 读可见性（2026-10-10 采集闭环）: 达人库是公司资产，放开全库读；

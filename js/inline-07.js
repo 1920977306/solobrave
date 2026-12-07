@@ -2415,8 +2415,29 @@ function sb2TalentsGmvFill(value, pageMax){
 /* ★ MVP1: HTML 转义 */
 function sb2TalentsEsc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
-    return ({'&':'&','<':'<','>':'>','"':'"',"'":'&#39;'})[c];
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
   });
+}
+
+/* P0-2：四态判断 + 可见的缺口/补法；前端不算规则，只渲染服务端真结论。 */
+function sb2TalentsVerdictHtml(v){
+  if (!v || !v.key) {
+    return '<div class="sb2-talents-verdict v-gray">'
+      + '<div class="sb2-talents-verdict-head"><span class="sb2-talents-verdict-chip">⚪ 信息不足</span></div>'
+      + '<div class="sb2-talents-verdict-action">补：判定数据未返回，刷新列表重试</div></div>';
+  }
+  var key = ({green:1, yellow:1, gray:1, red:1})[v.key] ? v.key : 'gray';
+  var gaps = Array.isArray(v.gaps) ? v.gaps : [];
+  var gapText = gaps.map(function(g){
+    return sb2TalentsEsc((g.label || g.field || '字段') + '（' + (g.status || '待核') + '）');
+  }).join('、');
+  var html = '<div class="sb2-talents-verdict v-' + key + '">'
+    + '<div class="sb2-talents-verdict-head"><span class="sb2-talents-verdict-chip">'
+    + sb2TalentsEsc((v.emoji || '') + ' ' + (v.label || '信息不足')) + '</span></div>'
+    + '<div class="sb2-talents-verdict-summary">' + sb2TalentsEsc(v.summary || '') + '</div>';
+  if (gapText) html += '<div class="sb2-talents-verdict-gaps">缺：' + gapText + '</div>';
+  if (v.action) html += '<div class="sb2-talents-verdict-action">补：' + sb2TalentsEsc(v.action) + '</div>';
+  return html + '</div>';
 }
 
 /* ★ MVP1: 单行 HTML 渲染 */
@@ -2470,6 +2491,7 @@ function sb2TalentsRowHtml(t, pageMaxGpm, pageMaxGmv){
     +   '<div><div class="sb2-talents-name">' + name + '</div>'
     +   (handle ? '<div class="sb2-talents-handle">' + handle + '</div>' : '')
     + '</div></div></td>'
+    + '<td class="sb2-talents-verdict-cell">' + sb2TalentsVerdictHtml(t.contact_verdict) + '</td>'
     + '<td><span class="sb2-talents-chip">' + category + '</span></td>'
     + '<td><span class="sb2-talents-chip-level">' + level + '</span></td>'
     + '<td class="sb2-talents-num">' + followers + '</td>'
@@ -2500,8 +2522,8 @@ function sb2TalentsRenderTable(){
   var list = sb2TalentsPageItems();
   if (list.length === 0){
     tbody.innerHTML = _sb2TalentsShowArchived
-      ? '<tr><td colspan="12" class="sb2-talents-empty"><span class="em">🗑</span>回收站是空的，删除的达人会出现在这里</td></tr>'
-      : '<tr><td colspan="12" class="sb2-talents-empty"><span class="em"><i class=sb2-ico-users></i></span>暂无达人</td></tr>';
+      ? '<tr><td colspan="13" class="sb2-talents-empty"><span class="em">🗑</span>回收站是空的，删除的达人会出现在这里</td></tr>'
+      : '<tr><td colspan="13" class="sb2-talents-empty"><span class="em"><i class=sb2-ico-users></i></span>暂无达人</td></tr>';
     return;
   }
   var pageMaxGpm = 0;
@@ -3024,7 +3046,7 @@ async function sb2TalentsLoad(){
   sb2TalentsUpdateHeroTitle();
   var tbody = document.getElementById('sb2TalentsTbody');
   var heroSub = document.getElementById('sb2TalentsHeroSub');
-  if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="sb2-talents-empty"><span class="em">⏳</span>载入中…</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="13" class="sb2-talents-empty"><span class="em">⏳</span>载入中…</td></tr>';
   if (heroSub) heroSub.textContent = '载入中…';
   /* ★ fix/talents-local-pagination: 一次拉全 (limit=500 无上限, 只按 status 模式),
      翻页/筛选/删除全走本地 (_sb2TalentsAll + ApplyFilters), 零网络等待 */
@@ -3039,7 +3061,7 @@ async function sb2TalentsLoad(){
   try {
     var resp = await apiFetch(url);
     if (!resp || !resp.ok){
-      if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="sb2-talents-empty"><span class="em"><i class=sb2-ico-alert></i></span>载入失败 (HTTP ' + (resp ? resp.status : 'no response') + ')</td></tr>';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="13" class="sb2-talents-empty"><span class="em"><i class=sb2-ico-alert></i></span>载入失败 (HTTP ' + (resp ? resp.status : 'no response') + ')</td></tr>';
       if (heroSub) heroSub.textContent = '载入失败';
       return;
     }
@@ -3077,7 +3099,7 @@ async function sb2TalentsLoad(){
     sb2TalentsRefreshCollectBadge();
     _sb2TalentsLoaded = true;
   } catch (e) {
-    if (tbody) tbody.innerHTML = '<tr><td colspan="12" class="sb2-talents-empty"><span class="em"><i class=sb2-ico-alert></i></span>载入异常: ' + sb2TalentsEsc(e && e.message || String(e)) + '</td></tr>';
+    if (tbody) tbody.innerHTML = '<tr><td colspan="13" class="sb2-talents-empty"><span class="em"><i class=sb2-ico-alert></i></span>载入异常: ' + sb2TalentsEsc(e && e.message || String(e)) + '</td></tr>';
     if (heroSub) heroSub.textContent = '载入异常';
   }
 }
@@ -3200,7 +3222,7 @@ function sb2TalentsMaybeTierEmpty(all){
   var tbody = document.getElementById('sb2TalentsTbody');
   if (!tbody) return;
   var n = (_sb2TalentsTierCounts && _sb2TalentsTierCounts.prospect) || 0;
-  tbody.innerHTML = '<tr><td colspan="12"><div class="sb2-tier-empty">'
+  tbody.innerHTML = '<tr><td colspan="13"><div class="sb2-tier-empty">'
     + '<div class="sb2-tier-empty-icon">🤝</div>'
     + '<div class="sb2-tier-empty-title">合作过的达人还没导入</div>'
     + '<div class="sb2-tier-empty-sub">当前库里 <b>' + n + '</b> 位是采集来的候选达人</div>'
