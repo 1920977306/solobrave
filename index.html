@@ -12891,6 +12891,50 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
 .sb2-talents-filter-pop .sb2-talents-side-item{
   padding:6px 16px;
 }
+/* ★ redesign/collect-pop-20261207: AI 采集面板重做（老大批注「难看+没关闭键」） */
+.sb2-collect-pop{ width:400px; padding:0; max-height:560px; }
+.sb2-collect-head{
+  display:flex; justify-content:space-between; align-items:flex-start;
+  padding:16px 18px 12px; border-bottom:1px solid var(--sb2-border);
+}
+.sb2-collect-title{ font-size:15px; font-weight:600; color:var(--sb2-t1,#222); }
+.sb2-collect-sub{ font-size:12px; color:var(--sb2-t3,#999); margin-top:3px; }
+.sb2-collect-close{
+  width:26px; height:26px; border:0; border-radius:50%; flex-shrink:0;
+  background:transparent; color:var(--sb2-t3,#999); font-size:18px; cursor:pointer; line-height:1;
+  transition:background .12s, color .12s;
+}
+.sb2-collect-close:hover{ background:var(--sb2-s3,#f2f2f2); color:var(--sb2-t1,#222); }
+.sb2-collect-body{ padding:14px 18px 16px; }
+.sb2-collect-field{ margin-bottom:12px; }
+.sb2-collect-label{ display:block; font-size:12px; color:var(--sb2-t2,#555); margin-bottom:5px; font-weight:500; }
+.sb2-collect-req{ color:var(--sb2-accent); font-size:11px; margin-left:6px; font-weight:400; }
+.sb2-collect-opt{ color:var(--sb2-t3,#999); font-size:11px; margin-left:6px; font-weight:400; }
+.sb2-collect-input{
+  width:100%; box-sizing:border-box; padding:8px 10px;
+  border:1px solid var(--sb2-border); border-radius:8px; font-size:13px;
+  background:var(--sb2-s1,#fff); color:var(--sb2-t1,#222); outline:none;
+  transition:border-color .12s;
+}
+.sb2-collect-input:focus{ border-color:var(--sb2-accent); }
+.sb2-collect-submit{ width:100%; padding:9px 0; font-size:13px; border-radius:8px; }
+.sb2-collect-queue{ border-top:1px solid var(--sb2-border); padding:10px 18px 14px; }
+.sb2-collect-queue-head{
+  display:flex; justify-content:space-between; align-items:center;
+  font-size:12px; font-weight:600; color:var(--sb2-t2,#555); margin-bottom:6px;
+}
+.sb2-collect-refresh{ border:0; background:transparent; color:var(--sb2-accent); font-size:12px; cursor:pointer; padding:2px 4px; }
+.sb2-collect-row{
+  display:flex; justify-content:space-between; gap:8px; align-items:center;
+  padding:7px 0; border-bottom:1px dashed var(--sb2-border); font-size:12px;
+}
+.sb2-collect-row:last-child{ border-bottom:0; }
+.sb2-collect-name{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; color:var(--sb2-t1,#222); }
+.sb2-collect-dy{ color:var(--sb2-t3,#999); }
+.sb2-collect-pill{ white-space:nowrap; font-size:11px; padding:1px 8px; border-radius:999px; flex-shrink:0; }
+.sb2-collect-time{ color:var(--sb2-t3,#999); white-space:nowrap; font-size:11px; flex-shrink:0; }
+.sb2-collect-empty{ color:var(--sb2-t3,#999); font-size:12px; padding:8px 0; }
+#sb2TalentsCollectList{ max-height:230px; overflow:auto; }
 .sb2-talents-filter-pop .sb2-talents-side-item.active{
   background:var(--sb2-brand-soft); color:var(--sb2-brand);
   font-weight:500;
@@ -16213,19 +16257,34 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
             <div class="sb2-talents-side-list" id="sb2TalentsSideStatus"></div>
           </div>
         </div>
-        <!-- ★ feat/talent-collect-queue: AI 采集面板 — 填名字+抖音号进队列, 定时任务轮询后自动入库 -->
-        <div class="sb2-talents-filter-pop" id="sb2TalentsCollectPop" style="display:none;width:320px;">
-          <div class="sb2-talents-side-group">
-            <div class="sb2-talents-side-group-label">提交采集</div>
-            <div style="display:flex;gap:6px;margin:6px 0;">
-              <input id="sb2TalentsCollectName" placeholder="达人名字（必填）" style="flex:1;min-width:0;padding:6px 8px;border:1px solid var(--sb2-border,#e2e2e2);border-radius:8px;font-size:13px;background:var(--sb2-bg,#fff);color:var(--sb2-text,#222);">
-              <input id="sb2TalentsCollectDy" placeholder="抖音号（选填）" style="width:96px;padding:6px 8px;border:1px solid var(--sb2-border,#e2e2e2);border-radius:8px;font-size:13px;background:var(--sb2-bg,#fff);color:var(--sb2-text,#222);">
+        <!-- ★ feat/talent-collect-queue + redesign/collect-pop-20261207 (老大批注「难看+没关闭键」):
+             AI 采集面板重做——头部(标题+副标+×关闭)、表单带标签、队列状态 pill + 刷新；
+             关闭三通道：× 按钮 / ESC / 点面板外。id 与函数契约不变 -->
+        <div class="sb2-talents-filter-pop sb2-collect-pop" id="sb2TalentsCollectPop" style="display:none;">
+          <div class="sb2-collect-head">
+            <div>
+              <div class="sb2-collect-title">AI 采集</div>
+              <div class="sb2-collect-sub">提交后 AI 自动去百应采集，完成自动入库</div>
             </div>
-            <button class="sb2-talents-btn sb2-talents-btn-primary" style="width:100%;" onclick="sb2TalentsSubmitCollect()">提交采集</button>
+            <button class="sb2-collect-close" onclick="sb2TalentsCloseCollect()" aria-label="关闭">×</button>
           </div>
-          <div class="sb2-talents-side-group">
-            <div class="sb2-talents-side-group-label">采集队列（近 10 条）</div>
-            <div id="sb2TalentsCollectList" style="font-size:12px;line-height:1.9;max-height:220px;overflow:auto;"></div>
+          <div class="sb2-collect-body">
+            <div class="sb2-collect-field">
+              <label class="sb2-collect-label">达人名字<span class="sb2-collect-req">必填</span></label>
+              <input id="sb2TalentsCollectName" class="sb2-collect-input" placeholder="达人昵称，如：璐妈妈">
+            </div>
+            <div class="sb2-collect-field">
+              <label class="sb2-collect-label">抖音号<span class="sb2-collect-opt">选填 · 填了匹配更准</span></label>
+              <input id="sb2TalentsCollectDy" class="sb2-collect-input" placeholder="如：Hanlulu16888888">
+            </div>
+            <button class="sb2-talents-btn sb2-talents-btn-primary sb2-collect-submit" onclick="sb2TalentsSubmitCollect()">提交采集</button>
+          </div>
+          <div class="sb2-collect-queue">
+            <div class="sb2-collect-queue-head">
+              <span>采集队列 · 近 10 条</span>
+              <button class="sb2-collect-refresh" onclick="sb2TalentsLoadCollects()">刷新</button>
+            </div>
+            <div id="sb2TalentsCollectList"></div>
           </div>
         </div>
       </div>
@@ -19542,7 +19601,7 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
      v2 (202609241444): 初始破缓存 + skip-device 守卫
      v3 (202609241420): probe 误导文案澄清 (fingerprint fallback → token-only) -->
 <script src="openclaw-client.js?v=ocowner1a20261008"></script>
-<script src="js/inline-07.js?v=lumama2a20261207"></script>
+<script src="js/inline-07.js?v=lumama3a20261207"></script>
 
 <!-- Match Result Modal -->
 <div class="product-modal-overlay" id="matchModalOverlay" onclick="closeMatchModal()">

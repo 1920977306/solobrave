@@ -2724,7 +2724,24 @@ function sb2TalentsUpdateFilterBtn(){
   btn.textContent = selectedCount > 0 ? ('筛选 · ' + selectedCount + ' ▾') : '筛选 ▾';
 }
 
-/* ★ feat/talent-collect-queue: AI 采集面板 — 提交/轮显采集队列 (老大 2026-10-09 固化流程) */
+/* ★ feat/talent-collect-queue: AI 采集面板 — 提交/轮显采集队列 (老大 2026-10-09 固化流程)
+   ★ redesign/collect-pop-20261207: 关闭三通道（×/ESC/点外），队列行改 pill 样式 */
+function sb2TalentsCloseCollect(){
+  var pop = document.getElementById('sb2TalentsCollectPop');
+  if (pop) pop.style.display = 'none';
+}
+document.addEventListener('keydown', function(e){
+  if (e.key !== 'Escape') return;
+  var pop = document.getElementById('sb2TalentsCollectPop');
+  if (pop && pop.style.display === 'block') sb2TalentsCloseCollect();
+});
+document.addEventListener('click', function(e){
+  var pop = document.getElementById('sb2TalentsCollectPop');
+  if (!pop || pop.style.display !== 'block') return;
+  if (!e.target || !e.target.closest) return;
+  if (e.target.closest('#sb2TalentsCollectPop') || e.target.closest('#sb2TalentsCollectBtn')) return;
+  sb2TalentsCloseCollect();
+});
 function sb2TalentsToggleCollect(){
   var pop = document.getElementById('sb2TalentsCollectPop');
   if (!pop) return;
@@ -2752,22 +2769,27 @@ async function sb2TalentsLoadCollects(){
     var box = document.getElementById('sb2TalentsCollectList');
     if (!box) return;
     if (!list.length) {
-      box.innerHTML = '<div style="opacity:.6;padding:4px 0;">暂无采集请求，提交后 AI 会自动去百应采集并入库</div>';
+      box.innerHTML = '<div class="sb2-collect-empty">暂无采集请求，提交后 AI 会自动去百应采集并入库</div>';
       return;
     }
+    var pillStyle = {
+      done: 'background:#eaf7ee;color:#2ea44f;',
+      failed: 'background:#fdecec;color:#d64545;',
+      collecting: 'background:#fff7e0;color:#b8860b;',
+      pending: 'background:#eef2ff;color:var(--sb2-accent,#4f6ef7);'
+    };
     box.innerHTML = list.slice(0, 10).map(function(c){
       var st = _sb2TalentsCollectStatusMap[c.status] || c.status;
-      var color = c.status === 'done' ? '#2ea44f' : (c.status === 'failed' ? '#d64545' : (c.status === 'collecting' ? '#b8860b' : 'var(--sb2-accent,#4f6ef7)'));
       var time = c.created_at ? new Date(c.created_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       var nameHtml = (c.status === 'done' && c.talent_id)
         ? '<a style="color:var(--sb2-accent,#4f6ef7);cursor:pointer;" onclick="sb2TlnOpenDetail(\'' + sb2TalentsEsc(c.talent_id) + '\')">' + sb2TalentsEsc(c.name) + '</a>'
         : sb2TalentsEsc(c.name);
-      var err = (c.status === 'failed' && c.error) ? ' <span style="color:#d64545;" title="' + sb2TalentsEsc(c.error) + '">⚠</span>' : '';
-      return '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">'
-        + '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + nameHtml
-        + (c.douyin_id ? ' <span style="opacity:.55;">@' + sb2TalentsEsc(c.douyin_id) + '</span>' : '') + '</span>'
-        + '<span style="color:' + color + ';white-space:nowrap;">' + st + err + '</span>'
-        + '<span style="opacity:.45;white-space:nowrap;">' + sb2TalentsEsc(time) + '</span></div>';
+      var err = (c.status === 'failed' && c.error) ? ' <span title="' + sb2TalentsEsc(c.error) + '">⚠</span>' : '';
+      return '<div class="sb2-collect-row">'
+        + '<span class="sb2-collect-name">' + nameHtml
+        + (c.douyin_id ? ' <span class="sb2-collect-dy">@' + sb2TalentsEsc(c.douyin_id) + '</span>' : '') + '</span>'
+        + '<span class="sb2-collect-pill" style="' + (pillStyle[c.status] || pillStyle.pending) + '">' + st + err + '</span>'
+        + '<span class="sb2-collect-time">' + sb2TalentsEsc(time) + '</span></div>';
     }).join('');
   } catch (e) { /* 队列加载失败不阻塞页面 */ }
 }
