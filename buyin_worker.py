@@ -1172,6 +1172,7 @@ def _search_and_open(page, name, douyin_id, cid):
     page.wait_for_load_state('domcontentloaded')
     _human_sleep(2.5, 4)
     _check_login_state(page)
+    _assert_collect_page_safe(page)
     log(f'  [Collect] 广场页已打开 url={page.url} 搜索词={"抖音号" if id_driven else "昵称"}:{search_term}')
 
     # 找搜索框（多候选）
@@ -1216,6 +1217,7 @@ def _search_and_open(page, name, douyin_id, cid):
     except Exception:
         pass
     _human_sleep(2.5, 4)
+    _assert_collect_page_safe(page)
 
     picked, picked_name = _pick_result_row(page, name, douyin_id, cid, id_driven=id_driven)
 
@@ -2376,6 +2378,7 @@ def collect_pipeline(collect_id, name, douyin_id):
         profile, profile_name = _search_and_open(page, name, douyin_id, collect_id)
         _human_sleep(3, 5)
         _check_login_state(profile)
+        _assert_collect_page_safe(profile)
 
         safe = re.sub(r'[^\w\u4e00-\u9fff]+', '_', name)[:40]
         shot = SHOTS_DIR / f'{collect_id}_{safe}_profile.png'
@@ -2398,10 +2401,12 @@ def collect_pipeline(collect_id, name, douyin_id):
 
         for tab in tabs_to_visit:
             _ensure_alive(profile)
+            _assert_collect_page_safe(profile)
             _human_sleep(1.2, 2.0)
             if not _click_tab(profile, tab):
                 continue
             _human_sleep(2.2, 3.5)   # 等 tab 内容/接口加载
+            _assert_collect_page_safe(profile)
             tabs_dom[tab] = _dom_snapshot(profile)
             shot = SHOTS_DIR / f'{collect_id}_{safe}_{tab}.png'
             try:
@@ -5652,6 +5657,36 @@ def _run_product_impl(row):
         _job_set(cid, status='failed', error=err)
 
 
+COLLECT_REQUESTER_FILL_EMPTY = 'buyin_worker_manual_fill_empty'
+COLLECT_REFRESH_FIELDS = [
+    'notes', 'ai_summary', 'ai_analysis', 'ai_reason', 'ai_rating', 'ai_tags',
+    'name', 'ocr_raw_fields', 'top_products',
+]
+
+
+def _collect_only_empty(row):
+    """只补空模式同时看内存标记和持久化 requester，worker 重启后也不能降级成覆盖。"""
+    return bool(row.get('only_empty')) or row.get('requester') == COLLECT_REQUESTER_FILL_EMPTY
+
+
+def _collect_put_body(fields, only_empty=False, suspect_cache=False):
+    """默认采集保持覆盖留版本；显式只补空单不得携带任何覆盖/刷新通道。"""
+    if only_empty:
+        body = dict(fields)
+    else:
+        body = {**fields, '__overwrite_mode': 'collect',
+                '__refresh_fields': list(COLLECT_REFRESH_FIELDS)}
+    if suspect_cache:
+        body['__suspect_cache'] = True
+    return body
+
+
+def _assert_collect_page_safe(page):
+    """详情采集复用广场风控闸；命中验证码/滑块/风险提示立即中止，绝不硬闯。"""
+    if _square_risk_dom(page):
+        raise SquareRiskBlocked('采集页出现验证码/滑块/风险提示，立即停止')
+
+
 def _run_collect_impl(row):
     cid = row['id']
     name, douyin_id = row['name'], row.get('douyin_id') or ''
@@ -5765,24 +5800,9 @@ def _run_collect_impl(row):
         if res.get('duplicate') and res.get('can_update') and talent_id:
             log(f'[Job] {cid} 达人已存在 {talent_id}，以管理员身份执行更新')
             try:
-                # ★ 2026-10-22 显式声明要刷新的派生字段。
-                #   PUT /api/talents 的 merge 默认「只补空、严禁覆盖」⇒ notes（画像摘要）
-                #   第一次采集后永远冻结 ⇒ 飞书 Base「报告摘要」/ H5 摘要永远是旧文本
-                #   （实测：飞书卡片 GMV 37.5万，同页摘要却写「¥10万-25万」）。
-                #   派生字段语义 = 「最近一次采集的结果」→ 应当每次刷新。
-                #   服务端有白名单双保险，核心事实字段（followers/GMV…）刷不动。
-                # ★ fix/suspect-cache-guard: followers 走了回填兜底 = 疑似缓存页坏采集，
-                #   打标让服务端跳过派生文本（ai_analysis/notes…）刷新，保留旧文本。
-                # ★ 2026-12-06 老大拍板：采集写库改覆盖留版本（__overwrite_mode='collect'），
-                #   旧值非空被覆盖时由服务端落 talent_field_history 历史表。
-                _put_body = {**fields, '__overwrite_mode': 'collect', '__refresh_fields': ['notes', 'ai_summary', 'ai_analysis',
-                                                            'ai_reason', 'ai_rating', 'ai_tags',
-                                                            'name',
-                                                            # 原始留档同 notes 语义 = 最近一次采集，
-                                                            # 不声明则第二轮起明细永远刷不进库
-                                                            'ocr_raw_fields', 'top_products']}
-                if suspect_cache:
-                    _put_body['__suspect_cache'] = True
+                only_empty = _collect_only_empty(row)
+                _put_body = _collect_put_body(fields, only_empty, suspect_cache)
+                log(f'[Job] {cid} 写库模式: {"只补空禁覆盖" if only_empty else "覆盖留版本"}')
                 api('PUT', f'/api/talents/{talent_id}', _put_body,
                     timeout=60, admin=True)
                 log(f'[Job] {cid} 更新完成')
@@ -6163,18 +6183,22 @@ class ControlHandler(BaseHTTPRequestHandler):
                 return
             cid = f"tcr_{int(time.time()*1000)}_{secrets.token_hex(3)}"
             douyin_id = str(body.get('douyin_id') or '').strip()
+            only_empty = body.get('only_empty') is True
+            requester = (COLLECT_REQUESTER_FILL_EMPTY if only_empty
+                         else 'buyin_worker_manual')
             now = int(time.time() * 1000)
             conn = sqlite3.connect(str(DB_PATH), timeout=10)
             try:
                 conn.execute(
                     'INSERT INTO talent_collects (id, name, douyin_id, status, requester, created_at, updated_at) '
                     'VALUES (?,?,?,?,?,?,?)',
-                    (cid, name, douyin_id, 'pending', 'buyin_worker_manual', now, now))
+                    (cid, name, douyin_id, 'pending', requester, now, now))
                 conn.commit()
             finally:
                 conn.close()
-            submit_collect({'id': cid, 'name': name, 'douyin_id': douyin_id})
-            self._json(200, {'ok': True, 'collect_id': cid})
+            submit_collect({'id': cid, 'name': name, 'douyin_id': douyin_id,
+                            'only_empty': only_empty, 'requester': requester})
+            self._json(200, {'ok': True, 'collect_id': cid, 'only_empty': only_empty})
             return
         if self.path == '/square-scan':
             # 达人广场扫描：{category?: 主推类目名, quota?: ≤5} → 团长端有头浏览器
