@@ -2435,6 +2435,7 @@ function sb2TalentsVerdictHtml(v){
     + '<div class="sb2-talents-verdict-head"><span class="sb2-talents-verdict-chip">'
     + sb2TalentsEsc((v.emoji || '') + ' ' + (v.label || '信息不足')) + '</span></div>'
     + '<div class="sb2-talents-verdict-summary">' + sb2TalentsEsc(v.summary || '') + '</div>';
+  if (v.score_text) html += '<div class="sb2-talents-verdict-score">' + sb2TalentsEsc(v.score_text) + '</div>';
   if (gapText) html += '<div class="sb2-talents-verdict-gaps">缺：' + gapText + '</div>';
   if (v.action) html += '<div class="sb2-talents-verdict-action">补：' + sb2TalentsEsc(v.action) + '</div>';
   return html + '</div>';

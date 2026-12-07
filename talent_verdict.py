@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""P0-2 达人库列表结论：只看实测类目与粉丝，灰行必须给出缺口与补法。"""
+"""P0-2 达人库列表结论：商品类目基准 + 100 分制 + 灰层分档。"""
+import json
 import re
+import sqlite3
 
 
-RULE_VERSION = 'p0-2-v2-category-followers-only'
-TARGET_CATEGORY = '鞋靴箱包'
-TARGET_CATEGORY_PARTS = {'鞋靴箱包', '鞋靴', '箱包'}
+RULE_VERSION = 'p0-2-v3-weighted-100'
+CATEGORY_ALIASES = {'鞋靴箱包': '鞋靴', '箱包': '鞋靴', '鞋靴': '鞋靴'}
 
 
 def _present(value, field):
@@ -26,23 +27,73 @@ def _is_real(marks, field):
     return mark.get('tier') == '实测'
 
 
-def _gap(talent, field, label, action):
-    value = talent.get(field)
-    status = '待核' if _present(value, field) else '未采集'
-    return {'field': field, 'label': label, 'status': status, 'action': action}
+def _canonical_category(value):
+    value = str(value or '').strip()
+    return CATEGORY_ALIASES.get(value, value)
 
 
-def _category_gap(talent):
-    return _gap(talent, 'category', '类目', '重新采集百应类目并人工核对')
+def _category_parts(value):
+    return {
+        _canonical_category(part)
+        for part in re.split(r'[/，,]', str(value or ''))
+        if part.strip()
+    }
 
 
-def _followers_gap(talent):
-    return _gap(talent, 'followers', '粉丝数', '重新采集主页或百应粉丝数')
+def _distribution_categories(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return set()
+    if not isinstance(value, dict):
+        return set()
+    return {_canonical_category(key) for key in value if str(key).strip()}
 
 
-def _category_matches(value):
-    parts = [p.strip() for p in re.split(r'[/，,]', str(value or '')) if p.strip()]
-    return any(p in TARGET_CATEGORY_PARTS for p in parts)
+def load_category_benchmark(conn):
+    """在推商品一级类目去重；商品类目全空/不可用时回退达人库类目分布。"""
+    categories = set()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT category FROM products "
+            "WHERE status='active' AND category IS NOT NULL AND TRIM(category)<>''"
+        ).fetchall()
+        # 基准来源①：当前在推商品 products.status=active 的 category 一级目录。
+        for row in rows:
+            root = re.split(r'[/，,]', str(row[0] or ''), maxsplit=1)[0]
+            root = _canonical_category(root)
+            if root:
+                categories.add(root)
+    except sqlite3.Error:
+        categories = set()
+    if categories:
+        return {'source': 'products.active.category', 'categories': categories}
+
+    # 基准来源②：商品表无可用类目时，才参考达人库 category_distribution 的键。
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT category_distribution FROM talents "
+            "WHERE category_distribution IS NOT NULL AND TRIM(category_distribution)<>''"
+        ).fetchall()
+        for row in rows:
+            categories.update(_distribution_categories(row[0]))
+    except sqlite3.Error:
+        categories = set()
+    return {'source': 'talents.category_distribution', 'categories': categories}
+
+
+def _category_score(talent, marks, benchmark):
+    categories = benchmark['categories']
+    primary = _category_parts(talent.get('category'))
+    if _is_real(marks, 'category') and primary & categories:
+        return 40
+    # 相关类目不凭主观行业映射：主营未完全匹配时，必须由实测类目分布佐证。
+    if _is_real(marks, 'category_distribution'):
+        distribution = _distribution_categories(talent.get('category_distribution'))
+        if distribution & categories:
+            return 25
+    return 0
 
 
 def _followers_number(value):
@@ -50,6 +101,47 @@ def _followers_number(value):
         return float(str(value).replace(',', '').strip())
     except (TypeError, ValueError):
         return None
+
+
+def _followers_score(talent, marks):
+    if not _is_real(marks, 'followers'):
+        return 0
+    n = _followers_number(talent.get('followers'))
+    if n is None:
+        return 0
+    if 10000 <= n <= 500000:
+        return 25
+    if 5000 <= n < 10000 or 500000 < n <= 1000000:
+        return 10
+    return 0
+
+
+def _rating_score(talent, marks):
+    if not _is_real(marks, 'rating_score'):
+        return 0
+    try:
+        rating = float(talent.get('rating_score'))
+    except (TypeError, ValueError):
+        return 0
+    if rating >= 4.5:
+        return 20
+    if 4.0 <= rating < 4.5:
+        return 10
+    return 0
+
+
+def _shops_score(talent, marks):
+    if not _is_real(marks, 'total_shops'):
+        return 0
+    try:
+        shops = float(talent.get('total_shops'))
+    except (TypeError, ValueError):
+        return 0
+    if shops >= 5:
+        return 15
+    if shops >= 1:
+        return 8
+    return 0
 
 
 def _fmt_followers(value):
@@ -61,50 +153,83 @@ def _fmt_followers(value):
     return f'{int(n):,}'
 
 
-def _result(key, label, emoji, summary, gaps=None):
+def _score_text(parts):
+    return '类目{category}+粉丝{followers}+评分{rating}+店铺{shops}={total}'.format(
+        total=sum(parts.values()), **parts)
+
+
+def _result(key, label, emoji, summary, score_parts, gaps=None, gray_kind=''):
     gaps = gaps or []
     return {
         'key': key,
         'label': label,
         'emoji': emoji,
         'summary': summary,
+        'score': sum(score_parts.values()),
+        'score_parts': score_parts,
+        'score_text': _score_text(score_parts),
         'gaps': gaps,
         'action': '；'.join(g['action'] for g in gaps),
+        'gray_kind': gray_kind,
         'rule_version': RULE_VERSION,
     }
 
 
-def decide(talent, marks=None):
-    """返回四态结论。只看实测类目/粉丝；联系方式存在与否均不参与。"""
+def _category_gap(talent, marks):
+    if not _is_real(marks, 'category'):
+        status = '待核' if _present(talent.get('category'), 'category') else '未采集'
+        action = '重新采集百应类目并人工核对'
+    else:
+        status = '不匹配'
+        action = '结合当前在推商品类目人工复核'
+    return {'field': 'category', 'label': '类目', 'status': status, 'action': action}
+
+
+def _followers_gap(talent, marks):
+    if not _is_real(marks, 'followers'):
+        status = '待核' if _present(talent.get('followers'), 'followers') else '未采集'
+        action = '重新采集主页或百应粉丝数'
+    else:
+        status = '不在区间'
+        action = '粉丝量级不在 1–50 万，由商务复核'
+    return {'field': 'followers', 'label': '粉丝数', 'status': status, 'action': action}
+
+
+def decide(talent, marks=None, category_benchmark=None):
+    """100 分制；只有实测值得分，联系方式不参与。灰层按类目/粉丝缺口细分。"""
     marks = marks or {}
-    category_real = _is_real(marks, 'category')
-    followers_real = _is_real(marks, 'followers')
-    category = talent.get('category')
-    followers = talent.get('followers')
+    # 直接单测/旧调用方的兼容基准；生产列表由 attach_list_verdicts 每批读取商品表。
+    benchmark = category_benchmark or {
+        'source': 'compatibility.shoes', 'categories': {'鞋靴'}}
+    score_parts = {
+        'category': _category_score(talent, marks, benchmark),
+        'followers': _followers_score(talent, marks),
+        'rating': _rating_score(talent, marks),
+        'shops': _shops_score(talent, marks),
+    }
+    score = sum(score_parts.values())
+    if score >= 70:
+        return _result('green', '值得联系', '🟢', '综合匹配度达到联系标准', score_parts)
+    if score >= 50:
+        return _result('yellow', '再看看', '🟡', '综合匹配度中等，需商务复核', score_parts)
+    if score < 30:
+        return _result('red', '别碰', '🔴', '综合匹配度低于 30 分', score_parts)
 
-    # 只有实测类目可以判红；推断/待核的“不匹配”也不能变成别碰。
-    if category_real and _present(category, 'category') and not _category_matches(category):
-        return _result(
-            'red', '别碰', '🔴',
-            f'实测类目为「{str(category).strip()}」，与主推「{TARGET_CATEGORY}」不匹配')
-
+    category_ok = score_parts['category'] > 0
+    followers_ok = score_parts['followers'] == 25
     gaps = []
-    if not category_real:
-        gaps.append(_category_gap(talent))
-    if not followers_real:
-        gaps.append(_followers_gap(talent))
-    if gaps:
-        return _result('gray', '信息不足', '⚪', '关键判断字段不足，不能给联系结论', gaps)
-
-    followers_n = _followers_number(followers)
-    if followers_n is None or not 10000 <= followers_n <= 500000:
-        return _result(
-            'yellow', '再看看', '🟡',
-            f'类目匹配，但粉丝 {_fmt_followers(followers)}不在 1–50 万区间，需商务复核')
-
-    return _result(
-        'green', '值得联系', '🟢',
-        f'实测类目匹配 · 粉丝 {_fmt_followers(followers)}')
+    if not category_ok:
+        gaps.append(_category_gap(talent, marks))
+    if not followers_ok:
+        gaps.append(_followers_gap(talent, marks))
+    if category_ok and not followers_ok:
+        return _result('gray', '只缺粉丝', '⚪', '粉丝待补，类目已匹配',
+                       score_parts, gaps, 'only_followers')
+    if followers_ok and not category_ok:
+        return _result('gray', '只缺类目', '⚪', '类目待补，粉丝已达标',
+                       score_parts, gaps, 'only_category')
+    return _result('gray', '缺多项', '⚪', '类目和粉丝都待补',
+                   score_parts, gaps, 'multiple')
 
 
 def read_marks_for(conn, talent_ids):
@@ -126,8 +251,10 @@ def read_marks_for(conn, talent_ids):
 
 
 def attach_list_verdicts(conn, talents):
-    """原地附加 contact_verdict；不修改任何业务字段或库值。"""
+    """原地附加 contact_verdict（字段名仅为兼容）；不改任何业务字段或库值。"""
     all_marks = read_marks_for(conn, [t.get('id') for t in talents])
+    benchmark = load_category_benchmark(conn)
     for talent in talents:
-        talent['contact_verdict'] = decide(talent, all_marks.get(talent.get('id'), {}))
+        talent['contact_verdict'] = decide(
+            talent, all_marks.get(talent.get('id'), {}), benchmark)
     return talents

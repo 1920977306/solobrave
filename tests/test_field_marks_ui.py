@@ -35,7 +35,7 @@ if (!hostile.includes('&quot; onmouseover=alert') || hostile.includes('\" onmous
 def test_credibility_css_and_cache_bump():
     for cls in ("sb2-tln-cred-real", "sb2-tln-cred-estimated", "sb2-tln-cred-stale", "sb2-tln-cred-empty"):
         assert "." + cls in HTML
-    assert 'js/inline-07.js?v=talentverdict1a20261207' in HTML
+    assert 'js/inline-07.js?v=talentverdict2a20261207' in HTML
 
 
 def test_detail_panels_actually_call_credibility_helper():

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""P0-2 列表结论：只信实测类目/粉丝，四态穷举，灰行必须有缺口与补法。"""
+"""P0-2 块2：商品类目基准、100 分制、阈值与灰层分档。"""
+import json
 import sqlite3
 
 import pytest
@@ -15,109 +16,168 @@ def real(*fields):
 def base(**kw):
     row = {
         'id': 'tal_x', 'name': '测试达人', 'category': '鞋靴箱包',
-        'followers': 122000,
+        'followers': 122000, 'rating_score': 5.0, 'total_shops': 10,
     }
     row.update(kw)
     return row
 
 
-def assert_actionable_gray(result, *fields):
-    assert result['key'] == 'gray'
-    assert result['label'] == '信息不足'
-    assert fields == tuple(g['field'] for g in result['gaps'])
-    for gap in result['gaps']:
-        assert gap['status'] in ('未采集', '待核')
-        assert gap['action']
-    assert result['action']
-    assert '联系方式' not in str(result)
+def benchmark(*categories):
+    return {'source': 'test.products', 'categories': set(categories or ('鞋靴',))}
 
 
-def test_green_requires_real_category_and_followers_only():
-    result = tv.decide(base(), real('category', 'followers'))
+def test_full_score_is_100_green_with_visible_breakdown():
+    result = tv.decide(base(), real('category', 'followers', 'rating_score', 'total_shops'))
     assert result['key'] == 'green'
-    assert result['label'] == '值得联系'
-    assert '12.2 万' in result['summary']
-    assert result['gaps'] == []
-    assert result['rule_version'] == 'p0-2-v2-category-followers-only'
+    assert result['score'] == 100
+    assert result['score_parts'] == {'category': 40, 'followers': 25, 'rating': 20, 'shops': 15}
+    assert result['score_text'] == '类目40+粉丝25+评分20+店铺15=100'
+    assert result['rule_version'] == 'p0-2-v3-weighted-100'
 
 
-@pytest.mark.parametrize('field,value', [
-    ('category', '美妆'),
-    ('followers', 122000),
+def test_related_category_requires_real_distribution_evidence():
+    talent = base(category='服饰内衣', category_distribution=json.dumps({'鞋靴箱包': 8.79}))
+    marks = real('category', 'followers', 'rating_score', 'total_shops', 'category_distribution')
+    result = tv.decide(talent, marks)
+    assert result['score_parts']['category'] == 25
+    assert result['score'] == 85
+    assert result['key'] == 'green'
+    marks['category_distribution']['tier'] = '估算'
+    assert tv.decide(talent, marks)['score_parts']['category'] == 0
+
+
+def test_lumama_cannot_stay_red_when_primary_category_is_in_active_products():
+    talent = base(id='tal_lumama', category='服饰内衣', total_shops=25)
+    marks = real('category', 'followers', 'rating_score', 'total_shops')
+    result = tv.decide(talent, marks, benchmark('鞋靴', '服饰内衣'))
+    assert result['key'] in ('green', 'yellow')
+    assert result['score'] == 100
+
+
+@pytest.mark.parametrize('followers,expected', [
+    (4999, 0), (5000, 10), (9999, 10), (10000, 25), (500000, 25),
+    (500001, 10), (1000000, 10), (1000001, 0), (0, 0), (None, 0),
 ])
-def test_estimated_or_stale_values_never_participate(field, value):
-    marks = real('category', 'followers')
-    marks[field]['tier'] = '估算'
-    result = tv.decide(base(**{field: value}), marks)
-    # 推断为不匹配也不能借非实测值判红。
-    assert_actionable_gray(result, field)
+def test_followers_score_boundaries(followers, expected):
+    result = tv.decide(base(followers=followers), real('followers'))
+    assert result['score_parts']['followers'] == expected
 
 
-def test_existing_value_without_source_is_pending_not_real():
-    result = tv.decide(base(), {})
-    assert_actionable_gray(result, 'category', 'followers')
-    assert [g['status'] for g in result['gaps']] == ['待核', '待核']
+@pytest.mark.parametrize('rating,expected', [
+    (5.0, 20), (4.5, 20), (4.4, 10), (4.0, 10), (3.9, 0), (None, 0), ('', 0),
+])
+def test_rating_score_boundaries(rating, expected):
+    result = tv.decide(base(rating_score=rating), real('rating_score'))
+    assert result['score_parts']['rating'] == expected
 
 
-def test_empty_shell_is_gray_with_two_actions():
-    result = tv.decide(base(category='', followers=0), {})
-    assert_actionable_gray(result, 'category', 'followers')
-    assert [g['status'] for g in result['gaps']] == ['未采集', '未采集']
+@pytest.mark.parametrize('shops,expected', [(10, 15), (5, 15), (4, 8), (1, 8), (0, 0), (None, 0)])
+def test_shops_score_boundaries(shops, expected):
+    result = tv.decide(base(total_shops=shops), real('total_shops'))
+    assert result['score_parts']['shops'] == expected
 
 
-def test_contact_absence_presence_and_verification_never_change_result():
-    marks = real('category', 'followers')
-    variants = [
-        base(),
-        base(contact_wechat='wx_unverified'),
-        base(contact_phone='13800000000', wechat='wx_unverified'),
-    ]
-    results = [tv.decide(row, marks) for row in variants]
-    verified = tv.decide(base(contact_wechat='wx_real'), real('category', 'followers', 'contact_wechat'))
-    for result in results + [verified]:
-        assert result['key'] == 'green'
-        assert result['gaps'] == []
-        assert result['action'] == ''
-        assert '联系方式' not in str(result)
-
-
-def test_real_mismatched_category_is_red_even_with_other_gaps():
-    result = tv.decide(base(category='美妆', followers=0), real('category'))
+def test_non_real_values_score_zero_instead_of_becoming_positive_evidence():
+    fields = ('category', 'followers', 'rating_score', 'total_shops', 'category_distribution')
+    marks = real(*fields)
+    for field in fields:
+        marks[field]['tier'] = '过期'
+    result = tv.decide(base(category_distribution=json.dumps({'鞋靴': 20})), marks)
+    assert result['score'] == 0
     assert result['key'] == 'red'
-    assert result['label'] == '别碰'
-    assert '美妆' in result['summary']
-    assert result['gaps'] == []
 
 
-@pytest.mark.parametrize('followers', [9999, 500001, 680000])
-def test_out_of_range_fans_are_yellow_not_green(followers):
-    result = tv.decide(base(followers=followers), real('category', 'followers'))
+def test_threshold_70_is_green():
+    talent = base(followers=5000, total_shops=0)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 70
+    assert result['key'] == 'green'
+
+
+def test_threshold_50_is_yellow():
+    talent = base(category='美妆', rating_score=4.2, total_shops=5)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 50
     assert result['key'] == 'yellow'
-    assert '1–50 万' in result['summary']
-    assert result['gaps'] == []
 
 
-@pytest.mark.parametrize('followers', [10000, 500000])
-def test_fans_range_boundaries_are_inclusive(followers):
-    result = tv.decide(base(followers=followers), real('category', 'followers'))
-    assert result['key'] == 'green'
+def test_threshold_30_is_gray_multiple():
+    talent = base(category='美妆', followers=5000, rating_score=5, total_shops=0)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 30
+    assert result['key'] == 'gray'
+    assert result['gray_kind'] == 'multiple'
+    assert result['summary'] == '类目和粉丝都待补'
 
 
-@pytest.mark.parametrize('category', ['鞋靴箱包/服饰内衣', '服饰内衣/鞋靴', '箱包'])
-def test_multi_category_matching(category):
-    result = tv.decide(base(category=category), real('category', 'followers'))
-    assert result['key'] == 'green'
+def test_below_30_is_red_with_score_breakdown():
+    talent = base(category='美妆', followers=5000, rating_score=4.2, total_shops=1)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 28
+    assert result['key'] == 'red'
+    assert result['score_text'] == '类目0+粉丝10+评分10+店铺8=28'
 
 
-def test_attach_batch_reads_marks_and_never_changes_business_fields():
+def test_gray_only_category_has_exact_copy_and_one_gap():
+    talent = base(category='美妆', rating_score=0, total_shops=1)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 33
+    assert result['gray_kind'] == 'only_category'
+    assert result['label'] == '只缺类目'
+    assert result['summary'] == '类目待补，粉丝已达标'
+    assert [g['field'] for g in result['gaps']] == ['category']
+
+
+def test_gray_only_followers_has_exact_copy_and_one_gap():
+    talent = base(followers=0, rating_score=0, total_shops=0)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 40
+    assert result['gray_kind'] == 'only_followers'
+    assert result['label'] == '只缺粉丝'
+    assert result['summary'] == '粉丝待补，类目已匹配'
+    assert [g['field'] for g in result['gaps']] == ['followers']
+
+
+def test_contact_fields_never_affect_score_or_gaps():
+    marks = real('category', 'followers', 'rating_score', 'total_shops')
+    plain = tv.decide(base(), marks)
+    with_contact = tv.decide(base(contact_wechat='wx', contact_phone='13800000000'), marks)
+    assert plain == with_contact
+    assert '联系方式' not in str(with_contact)
+
+
+def test_product_benchmark_active_dedupe_and_distribution_fallback():
+    conn = sqlite3.connect(':memory:')
+    conn.execute('CREATE TABLE products (category TEXT, status TEXT)')
+    conn.execute('CREATE TABLE talents (category_distribution TEXT)')
+    conn.executemany('INSERT INTO products VALUES (?,?)', [
+        ('鞋靴/凉鞋', 'active'), ('鞋靴/靴子', 'active'),
+        ('服饰内衣/女装', 'active'), ('食品饮料/瓜子', 'archived'), ('', 'active'),
+    ])
+    active = tv.load_category_benchmark(conn)
+    assert active['source'] == 'products.active.category'
+    assert active['categories'] == {'鞋靴', '服饰内衣'}
+    conn.execute('DELETE FROM products')
+    conn.execute('INSERT INTO talents VALUES (?)', (json.dumps({'鞋靴箱包': 8.79, '个护家清': 10}),))
+    fallback = tv.load_category_benchmark(conn)
+    assert fallback['source'] == 'talents.category_distribution'
+    assert fallback['categories'] == {'鞋靴', '个护家清'}
+    conn.close()
+
+
+def test_attach_batch_uses_one_benchmark_and_never_changes_business_fields():
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
     fm.ensure_marks_schema(conn)
+    conn.execute('CREATE TABLE products (category TEXT, status TEXT)')
+    conn.execute("INSERT INTO products VALUES ('鞋靴/凉鞋','active')")
     rows = [base(), base(id='tal_y', name='无联系方式达人')]
     for talent_id in ('tal_x', 'tal_y'):
-        fm.write_marks(conn, talent_id, ['category', 'followers'], '实测', 'test', at=1)
+        fm.write_marks(conn, talent_id, ['category', 'followers', 'rating_score', 'total_shops'],
+                       '实测', 'test', at=1)
     before = [dict(r) for r in rows]
     tv.attach_list_verdicts(conn, rows)
+    assert [row['contact_verdict']['score'] for row in rows] == [100, 100]
     assert [row['contact_verdict']['key'] for row in rows] == ['green', 'green']
     for row, old in zip(rows, before):
         assert {k: v for k, v in row.items() if k != 'contact_verdict'} == old
