@@ -64,7 +64,7 @@ def test_four_colors_and_metrics_are_independent(tmp_path):
     assert summary['info_rows'] == 3
     assert summary['info_correct'] == 3
     assert summary['passed'] is True
-    assert all(r['contact_verdict']['rule_version'] == 'p0-2-v4-weighted-65' for r in rows)
+    assert all(r['contact_verdict']['rule_version'] == 'p0-2-v5-evidence-red' for r in rows)
 
 
 def test_sampling_is_deterministic(tmp_path):

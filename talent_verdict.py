@@ -5,7 +5,7 @@ import re
 import sqlite3
 
 
-RULE_VERSION = 'p0-2-v4-weighted-65'
+RULE_VERSION = 'p0-2-v5-evidence-red'
 CATEGORY_ALIASES = {'鞋靴箱包': '鞋靴', '箱包': '鞋靴', '鞋靴': '鞋靴'}
 
 
@@ -213,7 +213,13 @@ def decide(talent, marks=None, category_benchmark=None):
     if score >= 45:
         return _result('yellow', '再看看', '🟡', '综合匹配度中等，需商务复核', score_parts)
     if score < 25:
-        return _result('red', '别碰', '🔴', '综合匹配度低于 25 分', score_parts)
+        # 红 = 低分 + 实测类目不匹配；无实测证据的低分只能进入灰层。
+        primary = _category_parts(talent.get('category'))
+        proven_mismatch = (
+            _is_real(marks, 'category') and bool(primary) and score_parts['category'] == 0)
+        if proven_mismatch:
+            return _result('red', '别碰', '🔴', '实测类目不匹配，且综合匹配度低于 25 分',
+                           score_parts)
 
     category_ok = score_parts['category'] > 0
     followers_ok = score_parts['followers'] == 25
@@ -228,7 +234,7 @@ def decide(talent, marks=None, category_benchmark=None):
     if followers_ok and not category_ok:
         return _result('gray', '只缺类目', '⚪', '类目待补，粉丝已达标',
                        score_parts, gaps, 'only_category')
-    return _result('gray', '缺多项', '⚪', '类目和粉丝都待补',
+    return _result('gray', '两个都缺', '⚪', '类目和粉丝都待补',
                    score_parts, gaps, 'multiple')
 
 

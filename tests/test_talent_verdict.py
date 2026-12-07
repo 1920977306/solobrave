@@ -32,7 +32,7 @@ def test_full_score_is_100_green_with_visible_breakdown():
     assert result['score'] == 100
     assert result['score_parts'] == {'category': 40, 'followers': 25, 'rating': 20, 'shops': 15}
     assert result['score_text'] == '类目40+粉丝25+评分20+店铺15=100'
-    assert result['rule_version'] == 'p0-2-v4-weighted-65'
+    assert result['rule_version'] == 'p0-2-v5-evidence-red'
 
 
 def test_related_category_requires_real_distribution_evidence():
@@ -84,7 +84,10 @@ def test_non_real_values_score_zero_instead_of_becoming_positive_evidence():
         marks[field]['tier'] = '过期'
     result = tv.decide(base(category_distribution=json.dumps({'鞋靴': 20})), marks)
     assert result['score'] == 0
-    assert result['key'] == 'red'
+    assert result['key'] == 'gray'
+    assert result['gray_kind'] == 'multiple'
+    assert result['label'] == '两个都缺'
+    assert [g['field'] for g in result['gaps']] == ['category', 'followers']
 
 
 def test_threshold_65_is_green_with_only_category_and_followers():
@@ -116,6 +119,7 @@ def test_threshold_30_is_gray_multiple():
     assert result['score'] == 30
     assert result['key'] == 'gray'
     assert result['gray_kind'] == 'multiple'
+    assert result['label'] == '两个都缺'
     assert result['summary'] == '类目和粉丝都待补'
 
 

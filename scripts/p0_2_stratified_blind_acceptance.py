@@ -143,7 +143,16 @@ def independent_decision(talent, marks, benchmark):
 
     parts = {'category': category, 'followers': followers, 'rating': rating, 'shops': shops}
     total = sum(parts.values())
-    color = 'green' if total >= 65 else 'yellow' if total >= 45 else 'gray' if total >= 25 else 'red'
+    if total >= 65:
+        color = 'green'
+    elif total >= 45:
+        color = 'yellow'
+    elif total >= 25:
+        color = 'gray'
+    else:
+        # 独立判据同样要求实测不匹配证据；零分但缺证据不是红。
+        proven_mismatch = real(marks, 'category') and bool(primary) and category == 0
+        color = 'red' if proven_mismatch else 'gray'
     gray_kind = ''
     if color == 'gray':
         category_ok = category > 0
@@ -297,7 +306,7 @@ def write_reports(prefix, comparisons, summary):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--db', default=str(ROOT / 'data/solobrave.db'))
-    parser.add_argument('--seed', default='p0-2-v4-20261207')
+    parser.add_argument('--seed', default='p0-2-v5-20261207')
     parser.add_argument('--per-color', type=int, default=6)
     parser.add_argument('--report-prefix', help='可选：写入 <prefix>.md 和 <prefix>.csv')
     args = parser.parse_args()
