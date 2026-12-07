@@ -71,6 +71,7 @@ import v3_scorer as v3
 # ★ feat/talent-tier: 达人库分层(partner/prospect/archived) + 合作导入唯一事实来源
 #   派单-达人库分层与合作导入.md（2026-12-06 一期骨架）；纯函数模块，tests 直测
 import talent_tier as _talent_tier
+import field_marks as _field_marks
 
 # 知识库服务（分段向量化 + 全局公共，独立模块避免循环导入）
 import knowledge_service as ks
@@ -4693,6 +4694,8 @@ def init_db():
         # ★ feat/talent-tier (2026-12-06): 分层骨架 — tier 列 + tier_history/import_pending/
         #   import_batches 三表 + 存量回填 prospect + 璐妈妈旧号归档桩。全部幂等。
         _talent_tier.ensure_tier_schema(conn)
+        # ★ feat/field-marks (P0-1 2026-12-07): 字段可信度标记表（实测/估算/过期，读取推导空）
+        _field_marks.ensure_marks_schema(conn)
         # 兼容旧表：补充 talents 可能缺失的新列
         for _talent_col, _talent_dtype in [
             ('avatar', "TEXT DEFAULT ''"), ('douyin_id', "TEXT DEFAULT ''"), ('real_name', "TEXT DEFAULT ''"),
@@ -23437,12 +23440,15 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         conn = _db_conn()
         try:
             row = conn.execute('SELECT * FROM talents WHERE id = ?', (talent_id,)).fetchone()
+            # ★ feat/field-marks (P0-1 2026-12-07): 字段可信度标记透出（展示层翻译用）
+            _marks = _field_marks.read_marks(conn, talent_id) if row else {}
         finally:
             conn.close()
         if not row:
             self._send_json_error(404, 'Talent not found')
             return
         t = _talent_row_to_dict(row)
+        t['field_marks'] = _marks
         if not auth.is_tenant_manager or getattr(auth, 'localhost_agent_id', None):
             uid = _resolve_talent_owner_id(auth)
             visible_ids = {uid} | set(_get_user_emp_ids(uid))
@@ -23893,6 +23899,11 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             return
         # 数值字段容错：'100-500' 区间取均值，无法解析的字段跳过（不更新），不返回 500
         body = _sanitize_talent_numeric_fields(body, talent_id)
+        # ★ feat/field-marks (P0-1 守卫二 2026-12-07): level 白名单闸——
+        #   非法值（野值）直接 400 拒写；空值放行（空=未采集）。基线实锤 4 行野值。
+        if 'level' in body and not _field_marks.level_ok(body.get('level')):
+            self._send_json_error(400, f"level 非法值「{body.get('level')}」，只允许 1-5/L1-L5/LV1-LV5")
+            return
         conn = _db_conn()
         try:
             row = conn.execute('SELECT * FROM talents WHERE id = ?', (talent_id,)).fetchone()
@@ -23946,6 +23957,17 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                       _hist_src, int(time.time() * 1000)) for k in _hist])
                 conn.commit()
                 logger.info(f'  [PUT-TALENT] {talent_id} 留版本 {len(_hist)} 字段（{_hist_src}）')
+            # ★ feat/field-marks (P0-1 2026-12-07): 字段可信度标记——本次实际变更的字段
+            #   （含只补空新填，_hist 只含旧值非空的覆盖）逐字段落标。
+            #   tier 推定：suspect 降级=估算（兜底回填）；其余=实测（采集直读/人工核验）。
+            #   source 由写入模式推定绝不空（守卫一）；展示层据此翻译实测/推断/待核。
+            _changed = [k for k in _TALENT_SYNC_COLUMNS
+                        if k in body and existing.get(k) != _before.get(k)]
+            if _changed:
+                _field_marks.write_marks(
+                    conn, talent_id, _changed,
+                    '估算' if _suspect else '实测', _hist_src)
+                conn.commit()
             if row.get('group_id'):
                 _update_brand_product_stats(conn, row['group_id'])
                 conn.commit()

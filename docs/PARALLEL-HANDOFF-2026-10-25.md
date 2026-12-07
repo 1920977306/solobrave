@@ -13974,3 +13974,15 @@ launch 加超时+失败标记 job failed 不挂死。
 
 - 视觉提取本轮漏提 average_price（prompt 已要求但未返回）——字段级缺口，P0-1 质量标记
   「实测/估算/空/过期」上线后此类漏提应当场现形。
+
+## §214 P0-1 字段可信度标记·块1（2026-12-07 16:1x，A边）
+
+- 文件占用：`field_marks.py`（新）/ `solobrave-server.py` / `tests/test_field_marks.py`（新），A边本轮独占。
+- 落地：`talent_field_marks(talent_id,field,tier,source,at)` 逐字段来源表；PUT 达人实际变更字段自动落标
+  （采集覆盖/硬刷新/人工编辑=实测，suspect 降级=估算），source 为空拒收；GET 单达人详情透出 `field_marks`。
+- level 野值闸：只允许空或 1-5/L1-L5/LV1-LV5（忽略大小写），LV9/LV0/金牌等非法值 HTTP 400，原值不变。
+- 验证：31 条标记单测全绿；达人写入/留版本/数值闸/分层/详情回归 94 passed + 1 skipped；
+  scratch 整库 HTTP 集成通过（非法 level 400 且原值不变，正常采集更新后详情标记=实测/collect_overwrite）。
+- prod：服务已重载 HTTP 200，表已建；璐妈妈按 `talent_field_history` 12-07 14:44:27 实际留痕
+  26 字段 + average_price 人工复核 1 字段回填，共 27 条实测标记；生产详情 API 回读 200、27 条全透出。
+- 边界：本块只做写入闸 + 来源表 + 详情数据透出；四档角标展示与全库基线迁移属于块2，不在本提交虚报完成。
