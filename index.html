@@ -12044,14 +12044,29 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
 }
 .sb2-tln-metric-label{
   font:400 11px/1.3 "PingFang SC",sans-serif; color:var(--sb2-t3);
+  display:flex; align-items:center; justify-content:space-between; gap:6px;
 }
+/* ★ feat/field-marks-ui (P0-1 块2): 四档可信度角标，颜色只表证据不表好坏 */
+.sb2-tln-cred{
+  display:inline-flex; align-items:center; flex:0 0 auto; white-space:nowrap;
+  margin-left:6px; padding:1px 5px; border-radius:var(--sb2-r-full);
+  font:500 9px/1.5 "PingFang SC",sans-serif; letter-spacing:0;
+  cursor:help; vertical-align:1px;
+}
+.sb2-tln-cred-real{ color:#fff; background:#16856b; }
+.sb2-tln-cred-estimated{ color:var(--sb2-t2); background:var(--sb2-s3); }
+.sb2-tln-cred-stale{ color:#925800; background:#fff3d6; border:1px solid #efd18a; }
+.sb2-tln-cred-empty{ color:var(--sb2-t3); background:transparent; border:1px dashed var(--sb2-border); }
+.sb2-tln-pill .sb2-tln-cred{ margin-left:5px; padding:0 4px; }
+.sb2-tln-fans-title .sb2-tln-cred{ float:right; }
 .sb2-tln-info-grid{ display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
 .sb2-tln-info-item{
   background:var(--sb2-s2); padding:10px 14px; border-radius:var(--sb2-r-md);
   border:1px solid var(--sb2-border);
 }
 .sb2-tln-info-item label{
-  display:block; font:500 11px/1.4 "PingFang SC",sans-serif; color:var(--sb2-t3);
+  display:flex; align-items:center; justify-content:space-between; gap:6px;
+  font:500 11px/1.4 "PingFang SC",sans-serif; color:var(--sb2-t3);
   margin-bottom:4px;
 }
 .sb2-tln-info-item .value{
@@ -19601,7 +19616,7 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
      v2 (202609241444): 初始破缓存 + skip-device 守卫
      v3 (202609241420): probe 误导文案澄清 (fingerprint fallback → token-only) -->
 <script src="openclaw-client.js?v=ocowner1a20261008"></script>
-<script src="js/inline-07.js?v=lumama3a20261207"></script>
+<script src="js/inline-07.js?v=fieldmarks1a20261207"></script>
 
 <!-- Match Result Modal -->
 <div class="product-modal-overlay" id="matchModalOverlay" onclick="closeMatchModal()">

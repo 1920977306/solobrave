@@ -3592,6 +3592,36 @@ function sb2TlnDash(v){
   return s;
 }
 
+/* ★ feat/field-marks-ui (P0-1 块2): 四档翻译——实测/推断/待核/未采集。
+   库值一个字不改；空值优先于历史标记，有值但无字段来源一律待核，绝不默认实测。 */
+function sb2TlnCredEmpty(v){
+  if (v === null || v === undefined || v === '') return true;
+  if (typeof v === 'number') return v === 0 || !isFinite(v);
+  if (typeof v === 'string') return sb2TlnDash(v) === '—';
+  if (Array.isArray(v)) return v.length === 0;
+  return false;
+}
+function sb2TlnCredInfo(t, field, value){
+  var mark = field && t && t.field_marks ? t.field_marks[field] : null;
+  if (sb2TlnCredEmpty(value)) return {key:'empty', label:'未采集', mark:mark};
+  if (mark && mark.tier === '实测') return {key:'real', label:'实测', mark:mark};
+  if (mark && mark.tier === '估算') return {key:'estimated', label:'推断', mark:mark};
+  return {key:'stale', label:'待核', mark:mark};
+}
+function sb2TlnCredMark(t, field, value){
+  if (!field) return '';
+  var info = sb2TlnCredInfo(t, field, value);
+  var title = '有值但没有字段级来源记录';
+  if (info.key === 'empty') title = '当前未采集到该字段';
+  if (info.mark) {
+    title = (info.key === 'empty' ? '当前未采集；历史来源：' : '来源：') + (info.mark.source || '未记录');
+    var at = Number(info.mark.at) || 0;
+    if (at > 0) title += ' · ' + new Date(at).toLocaleString('zh-CN');
+  }
+  return '<span class="sb2-tln-cred sb2-tln-cred-' + info.key + '" title="'
+    + sb2TlnEsc(title) + '">' + info.label + '</span>';
+}
+
 /* 打开 drawer: fetch /api/talents/{id}, 渲染 7 panel
    复用既有 renderTalentDetail 7 tab 语义 (老大派单明确「复用既有 renderTalentDetail 7 tab」)
    数据契约实测 (大丸子 tal_1787213095215_841db3):
@@ -3744,10 +3774,10 @@ function sb2TlnRenderPanelOverview(t){
   html += '<div class="sb2-tln-hero-info">';
   html += '<div class="sb2-tln-hero-name">' + sb2TlnEsc(t.name || '-') + '</div>';
   html += '<div class="sb2-tln-hero-pills">';
-  html += '<span class="sb2-tln-pill"><label>抖音号</label>' + sb2TlnEsc(t.douyin_id || '-') + '</span>';
-  html += '<span class="sb2-tln-pill"><label>粉丝</label>' + sb2TlnFmtWan(t.followers) + '</span>';
-  html += '<span class="sb2-tln-pill"><label>等级</label>' + sb2TlnEsc(t.level || '-') + '</span>';
-  html += '<span class="sb2-tln-pill"><label>类目</label>' + sb2TlnEsc(t.category || t.talent_type || '-') + '</span>';
+  html += '<span class="sb2-tln-pill"><label>抖音号</label>' + sb2TlnEsc(t.douyin_id || '-') + sb2TlnCredMark(t, 'douyin_id', t.douyin_id) + '</span>';
+  html += '<span class="sb2-tln-pill"><label>粉丝</label>' + sb2TlnFmtWan(t.followers) + sb2TlnCredMark(t, 'followers', t.followers) + '</span>';
+  html += '<span class="sb2-tln-pill"><label>等级</label>' + sb2TlnEsc(t.level || '-') + sb2TlnCredMark(t, 'level', t.level) + '</span>';
+  html += '<span class="sb2-tln-pill"><label>类目</label>' + sb2TlnEsc(t.category || t.talent_type || '-') + sb2TlnCredMark(t, t.category ? 'category' : 'talent_type', t.category || t.talent_type) + '</span>';
   html += '<span class="sb2-tln-pill"><label>状态</label>' + sb2TlnEsc(t.cooperation_status || '-') + '</span>';
   html += '</div>';
   if (t.bio) html += '<div class="sb2-tln-hero-bio">' + sb2TlnEsc(t.bio) + '</div>';
@@ -3762,22 +3792,26 @@ function sb2TlnRenderPanelOverview(t){
   html += '<div class="sb2-tln-section">';
   html += '<div class="sb2-tln-section-title">核心数据</div>';
   html += '<div class="sb2-tln-metric-grid">';
+  var gmvRaw = sb2TlnDash(t.total_gmv_text) !== '—' ? t.total_gmv_text : t.total_gmv;
+  var videoGpmRaw = sb2TlnDash(t.video_gpm_text) !== '—' ? t.video_gpm_text : t.video_gpm;
+  var liveGpmRaw = sb2TlnOcr(t, 'live_gpm_text') || t.live_gpm;
+  var productsRaw = Number(t.total_products) ? t.total_products : t.product_count;
   var kpis = [
-    { label: '粉丝量', val: sb2TlnFmtWan(t.followers) },
+    { label: '粉丝量', val: sb2TlnFmtWan(t.followers), field: 'followers', raw: t.followers },
     // ★ fix/lumama-kpi-20261207: 区间文本优先（total_gmv 数值是区间中值/0，直接显会写成「0」）
-    { label: '总 GMV', val: sb2TlnDash(t.total_gmv_text) !== '—' ? String(t.total_gmv_text) : (Number(t.total_gmv) ? sb2TlnFmtWan(t.total_gmv) : '—') },
-    { label: '视频 GPM', val: sb2TlnDash(t.video_gpm_text) !== '—' ? String(t.video_gpm_text) : (Number(t.video_gpm) ? Number(t.video_gpm).toFixed(0) : '—') },
-    { label: '直播 GPM', val: sb2TlnDash(sb2TlnOcr(t, 'live_gpm_text') || (Number(t.live_gpm) ? Number(t.live_gpm).toFixed(0) : null)) },
+    { label: '总 GMV', val: sb2TlnDash(t.total_gmv_text) !== '—' ? String(t.total_gmv_text) : (Number(t.total_gmv) ? sb2TlnFmtWan(t.total_gmv) : '—'), field: sb2TlnDash(t.total_gmv_text) !== '—' ? 'total_gmv_text' : 'total_gmv', raw: gmvRaw },
+    { label: '视频 GPM', val: sb2TlnDash(t.video_gpm_text) !== '—' ? String(t.video_gpm_text) : (Number(t.video_gpm) ? Number(t.video_gpm).toFixed(0) : '—'), field: sb2TlnDash(t.video_gpm_text) !== '—' ? 'video_gpm_text' : 'video_gpm', raw: videoGpmRaw },
+    { label: '直播 GPM', val: sb2TlnDash(liveGpmRaw), field: sb2TlnOcr(t, 'live_gpm_text') ? 'ocr_raw_fields' : 'live_gpm', raw: liveGpmRaw },
     // total_products(本轮采集真值) 优先于 product_count(旧列，可能是过期值)
-    { label: '带货商品数', val: String(Number(t.total_products) || Number(t.product_count) || 0) },
-    { label: '合作店铺数', val: String(t.total_shops || 0) },
-    { label: '平均件单价', val: Number(t.average_price) ? '¥' + Number(t.average_price).toFixed(2) : '—' },
-    { label: '评分', val: (Number(t.rating_score) || 0).toFixed(1) }
+    { label: '带货商品数', val: String(Number(productsRaw) || 0), field: Number(t.total_products) ? 'total_products' : 'product_count', raw: productsRaw },
+    { label: '合作店铺数', val: String(t.total_shops || 0), field: 'total_shops', raw: t.total_shops },
+    { label: '平均件单价', val: Number(t.average_price) ? '¥' + Number(t.average_price).toFixed(2) : '—', field: 'average_price', raw: t.average_price },
+    { label: '评分', val: (Number(t.rating_score) || 0).toFixed(1), field: 'rating_score', raw: t.rating_score }
   ];
   kpis.forEach(function(k){
     html += '<div class="sb2-tln-metric-card">';
     html += '<div class="sb2-tln-metric-value">' + sb2TlnEsc(k.val) + '</div>';
-    html += '<div class="sb2-tln-metric-label">' + sb2TlnEsc(k.label) + '</div>';
+    html += '<div class="sb2-tln-metric-label"><span>' + sb2TlnEsc(k.label) + '</span>' + sb2TlnCredMark(t, k.field, k.raw) + '</div>';
     html += '</div>';
   });
   html += '</div></div>';
@@ -3812,13 +3846,17 @@ function sb2TlnRenderPanelSales(t){
   var el = document.getElementById('sb2TlnPanelSales');
   if (!el) return;
   var html = '';
-  function metricCard(label, val){
+  var gmvRaw = sb2TlnDash(t.total_gmv_text) !== '—' ? t.total_gmv_text : t.total_gmv;
+  var videoGpmRaw = sb2TlnDash(t.video_gpm_text) !== '—' ? t.video_gpm_text : t.video_gpm;
+  var productsRaw = Number(t.total_products) ? t.total_products : t.product_count;
+  function metricCard(label, val, field, raw){
     return '<div class="sb2-tln-metric-card"><div class="sb2-tln-metric-value">'
-      + sb2TlnEsc(val) + '</div><div class="sb2-tln-metric-label">' + sb2TlnEsc(label) + '</div></div>';
+      + sb2TlnEsc(val) + '</div><div class="sb2-tln-metric-label"><span>' + sb2TlnEsc(label) + '</span>'
+      + sb2TlnCredMark(t, field, raw) + '</div></div>';
   }
-  function infoItem(label, val){
-    return '<div class="sb2-tln-info-item"><label>' + sb2TlnEsc(label)
-      + '</label><div class="value">' + sb2TlnEsc(val) + '</div></div>';
+  function infoItem(label, val, field, raw){
+    return '<div class="sb2-tln-info-item"><label><span>' + sb2TlnEsc(label) + '</span>'
+      + sb2TlnCredMark(t, field, raw) + '</label><div class="value">' + sb2TlnEsc(val) + '</div></div>';
   }
   function top5Block(title, dist){
     if (!dist || typeof dist !== 'object' || Array.isArray(dist)) return '';
@@ -3839,32 +3877,37 @@ function sb2TlnRenderPanelSales(t){
   // ① 核心数据 4 卡（同百应「核心数据」）
   html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">核心数据</div>'
     + '<div class="sb2-tln-metric-grid">'
-    + metricCard('结算总额', sb2TlnDash(t.total_gmv_text) !== '—' ? String(t.total_gmv_text) : (Number(t.total_gmv) ? sb2TlnFmtWan(t.total_gmv) : '—'))
-    + metricCard('带货商品数', String(Number(t.total_products) || Number(t.product_count) || 0))
-    + metricCard('合作店铺数', String(t.total_shops || 0))
-    + metricCard('平均件单价', Number(t.average_price) ? '¥' + Number(t.average_price).toFixed(2) : '—')
+    + metricCard('结算总额', sb2TlnDash(t.total_gmv_text) !== '—' ? String(t.total_gmv_text) : (Number(t.total_gmv) ? sb2TlnFmtWan(t.total_gmv) : '—'), sb2TlnDash(t.total_gmv_text) !== '—' ? 'total_gmv_text' : 'total_gmv', gmvRaw)
+    + metricCard('带货商品数', String(Number(productsRaw) || 0), Number(t.total_products) ? 'total_products' : 'product_count', productsRaw)
+    + metricCard('合作店铺数', String(t.total_shops || 0), 'total_shops', t.total_shops)
+    + metricCard('平均件单价', Number(t.average_price) ? '¥' + Number(t.average_price).toFixed(2) : '—', 'average_price', t.average_price)
     + '</div></div>';
 
-  // ② 直播带货数据块（无直播整块显「—」）
+  // ② 直播带货数据块（无直播整块显「—」；OCR 子字段继承原始留档的来源标记）
+  var liveRatioRaw = sb2TlnOcr(t, 'live_settlement_ratio') || t.live_ratio;
+  var liveAvgRaw = sb2TlnOcr(t, 'live_avg_gmv_text') || t.avg_live_gmv_text || t.avg_live_gmv;
+  var liveGpmRaw = sb2TlnOcr(t, 'live_gpm_text') || t.live_gpm;
   html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">直播带货数据</div>'
     + '<div class="sb2-tln-info-grid">'
-    + infoItem('直播结算占比', sb2TlnDash(sb2TlnOcr(t, 'live_settlement_ratio') || (Number(t.live_ratio) ? Number(t.live_ratio).toFixed(1) + '%' : null)))
-    + infoItem('场均结算额', sb2TlnDash(sb2TlnOcr(t, 'live_avg_gmv_text') || t.avg_live_gmv_text || (Number(t.avg_live_gmv) ? sb2TlnFmtWan(t.avg_live_gmv) : null)))
-    + infoItem('直播 GPM', sb2TlnDash(sb2TlnOcr(t, 'live_gpm_text') || (Number(t.live_gpm) ? Number(t.live_gpm).toFixed(0) : null)))
-    + infoItem('带货商品数', sb2TlnDash(sb2TlnOcr(t, 'live_product_count')))
-    + infoItem('合作店铺数', sb2TlnDash(sb2TlnOcr(t, 'live_shop_count')))
-    + infoItem('直播平均件单价', sb2TlnDash(t.live_avg_price))
+    + infoItem('直播结算占比', sb2TlnDash(liveRatioRaw), sb2TlnOcr(t, 'live_settlement_ratio') ? 'ocr_raw_fields' : 'live_ratio', liveRatioRaw)
+    + infoItem('场均结算额', sb2TlnDash(liveAvgRaw), sb2TlnOcr(t, 'live_avg_gmv_text') ? 'ocr_raw_fields' : (t.avg_live_gmv_text ? 'avg_live_gmv_text' : 'avg_live_gmv'), liveAvgRaw)
+    + infoItem('直播 GPM', sb2TlnDash(liveGpmRaw), sb2TlnOcr(t, 'live_gpm_text') ? 'ocr_raw_fields' : 'live_gpm', liveGpmRaw)
+    + infoItem('带货商品数', sb2TlnDash(sb2TlnOcr(t, 'live_product_count')), 'ocr_raw_fields', sb2TlnOcr(t, 'live_product_count'))
+    + infoItem('合作店铺数', sb2TlnDash(sb2TlnOcr(t, 'live_shop_count')), 'ocr_raw_fields', sb2TlnOcr(t, 'live_shop_count'))
+    + infoItem('直播平均件单价', sb2TlnDash(t.live_avg_price), 'live_avg_price', t.live_avg_price)
     + '</div></div>';
 
   // ③ 视频带货数据块
+  var videoRatioRaw = sb2TlnOcr(t, 'video_settlement_ratio') || t.video_ratio;
+  var singleVideoRaw = sb2TlnOcr(t, 'single_video_settlement') || sb2TlnOcr(t, 'video_scene_single');
   html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">视频带货数据</div>'
     + '<div class="sb2-tln-info-grid">'
-    + infoItem('视频结算占比', sb2TlnDash(sb2TlnOcr(t, 'video_settlement_ratio') || (Number(t.video_ratio) ? Number(t.video_ratio).toFixed(1) + '%' : null)))
-    + infoItem('单视频结算额', sb2TlnDash(sb2TlnOcr(t, 'single_video_settlement') || sb2TlnOcr(t, 'video_scene_single')))
-    + infoItem('视频 GPM', sb2TlnDash(t.video_gpm_text) !== '—' ? String(t.video_gpm_text) : sb2TlnDash(Number(t.video_gpm) ? Number(t.video_gpm).toFixed(0) : null))
-    + infoItem('带货商品数', sb2TlnDash(sb2TlnOcr(t, 'video_product_count')))
-    + infoItem('合作店铺数', sb2TlnDash(sb2TlnOcr(t, 'video_shop_count')))
-    + infoItem('视频平均件单价', sb2TlnDash(t.video_avg_price))
+    + infoItem('视频结算占比', sb2TlnDash(videoRatioRaw), sb2TlnOcr(t, 'video_settlement_ratio') ? 'ocr_raw_fields' : 'video_ratio', videoRatioRaw)
+    + infoItem('单视频结算额', sb2TlnDash(singleVideoRaw), 'ocr_raw_fields', singleVideoRaw)
+    + infoItem('视频 GPM', sb2TlnDash(t.video_gpm_text) !== '—' ? String(t.video_gpm_text) : sb2TlnDash(Number(t.video_gpm) ? Number(t.video_gpm).toFixed(0) : null), sb2TlnDash(t.video_gpm_text) !== '—' ? 'video_gpm_text' : 'video_gpm', videoGpmRaw)
+    + infoItem('带货商品数', sb2TlnDash(sb2TlnOcr(t, 'video_product_count')), 'ocr_raw_fields', sb2TlnOcr(t, 'video_product_count'))
+    + infoItem('合作店铺数', sb2TlnDash(sb2TlnOcr(t, 'video_shop_count')), 'ocr_raw_fields', sb2TlnOcr(t, 'video_shop_count'))
+    + infoItem('视频平均件单价', sb2TlnDash(t.video_avg_price), 'video_avg_price', t.video_avg_price)
     + '</div></div>';
 
   // ④ 双 TOP5（品类读表列，品牌读 ocr 留档；空则不显模块）
@@ -3874,8 +3917,8 @@ function sb2TlnRenderPanelSales(t){
   // ⑤ 合作信息（履约/佣金，保留旧卡信息不丢）
   html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">合作信息</div>'
     + '<div class="sb2-tln-info-grid">'
-    + infoItem('履约评分', (Number(t.fulfillment_score) || 0).toFixed(1))
-    + infoItem('佣金要求', (Number(t.commission_requirement) || 0).toFixed(1) + '%')
+    + infoItem('履约评分', (Number(t.fulfillment_score) || 0).toFixed(1), 'fulfillment_score', t.fulfillment_score)
+    + infoItem('佣金要求', (Number(t.commission_requirement) || 0).toFixed(1) + '%', 'commission_requirement', t.commission_requirement)
     + '</div></div>';
   el.innerHTML = html;
 }
@@ -3906,7 +3949,7 @@ function sb2TlnRenderPanelFans(t){
     entries.sort(function(a, b){ return b[1] - a[1]; });
     var total = entries.reduce(function(acc, e){ return acc + e[1]; }, 0);
     html += '<div class="sb2-tln-fans-block">';
-    html += '<div class="sb2-tln-fans-title">' + sb2TlnEsc(d.label) + '</div>';
+    html += '<div class="sb2-tln-fans-title"><span>' + sb2TlnEsc(d.label) + '</span>' + sb2TlnCredMark(t, d.key, v) + '</div>';
     entries.slice(0, 6).forEach(function(e){
       var pct = total ? (e[1] / total * 100).toFixed(1) : 0;
       html += '<div class="sb2-tln-fans-row">';
