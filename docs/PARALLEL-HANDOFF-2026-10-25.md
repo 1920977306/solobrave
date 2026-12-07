@@ -13878,3 +13878,67 @@ SoloBrave 工具链之外的本机用户态进程（Kimi 桌面运行时内部�
 区间装单值/0 与空不分）都是它要治的病。②「宁空勿假」执行到底：video_gpm 宁可空着
 也不编。③老大亲自纠 20 个字段这件事本身=第 0 关挂掉的另一种形态（系统说不出
 「这个人行不行」，只有一堆数）。
+
+## §212 达人库分层一期交付 + 璐妈妈真机实测（2026-12-07 14:4x，A边）
+
+### 一、分层一期（骨架，不导真数据）——已交付，等老大界面回「行」
+
+- commit：`0c636dc`（功能）+ `aaaa3e0`（JS cache bump tier1a20261206），main/dev 双推零分叉。
+- `talent_tier.py` 纯函数核心 + `solobrave-server.py`（ensure_tier_schema / GET /api/talents
+  tier过滤+tier_counts / import / import-pending / resolve / batches 五接口）+
+  `index.html` 三tab + `js/inline-07.js`（默认 partner、空态引导、待确认红点弹层）。
+- prod 已迁移只读验证：partner 0 / prospect 271 / archived 1（lumama520 旧号桩，
+  备注「已换号至 Hanlulu16888888，旧档案作废」）。
+- 测试：7 单测 + scratch 库 25 项 HTTP 集成全绿（幂等/按抖音号去重/冲突分流/
+  partner 空态文案两按钮/归档桩）。
+- 坑与修法（后人别踩）：`_read_json_body()` 不存在，正解 `self._read_body()`；
+  `_talent_row_to_dict` 是固定 dict 不透传新列（已补 tier+10 合作字段）；
+  新建行必须先插 prospect 再走 `_set_tier` 晋升 partner 才留 tier_history 痕。
+- **271 实数订正**：旧口径 240 是 11-24 时点数；11-25~11-30 六批 square_scan
+  +31（6+8+3+8+2+4 逐批吻合），质量同水位；另有 1 条归档桩（总 272 行）。
+  后续对拍一律以 271 prospect 为基准。
+
+### 二、换号规则 4.5（老大 12-06 23:38 定，永久有效）
+
+换号必须**新建两条**：旧号归档（tier='archived'，保全部历史）、新号新建（备注原号），
+**禁止原地改主键**。二期合作导入同向执行：抖音号变=新达人，不是改名。
+
+### 三、璐妈妈真机实测（tcr_1796625630864_3edd17，14:40–14:44 done）
+
+| 验收 | 结果 |
+|---|---|
+| ① 粉丝 12.2 万页头真值非兜底 | ✅ 原始留档 followers=122000，性别分布兜底（读出99）未复发 |
+| ② 商品 131 + 评分 5.0 | 评分 ✅；商品入库 **31** ⚠️ 待老大肉眼定锤 |
+| ③ 旧值 52.8 万历史可查 | ✅ talent_field_history 三条 528000→122000（12-06 重放留痕） |
+| ④ 无字段错误跳过 | ✅ 本轮零护栏/跳过日志，21 字段变更全留痕 |
+
+- **② 疑点实锚**：本轮 data_period=2026/10/08~2026/12/06，11-28 版为
+  2026/09/29~2026/11/27——统计窗口从 60 天切成近 30 天口径；联动 total_shops
+  33→25、video_product_count 34→27，GMV 区间不变。大概率是窗口口径差而非采集错误，
+  以老大在百应详情页肉眼看到的「累计带货商品数」为准：页面 31=全过；页面 131=
+  采集窗口选择 bug，另单修。
+- 过程排障：团长端登录走 §181 固化路径（institution-role-select→招商团长→
+  其他登录方式抖音图标→open.douyin.com 真二维码），老大 13:58 扫码成功，
+  cookie 落盘有效期至 12-10 23:59。中间踩坑：官网「登录」会落到 fxg 商家登录页
+  （身份不对，勿用）；/click 的 url+text 同传有坑（text 空串会 get_by_text('') 
+  命中不可见 SVG 超时）——url 导航与文字点击必须分两次调用。
+
+### 四、新发现 bug（记账，未施工，建议立 P1）
+
+**worker asyncio 自愈挂死**：BrowserLoopPoisoned 自愈只置空 Python 对象、不关旧
+chromium 进程 → 新线程 launch_persistent_context 抢同一 profile 目录锁 → 永久挂死，
+任务留 collecting 僵尸。12-07 下午连踩两次（tcr_1796623991166 / tcr_1796624894132），
+僵尸记录已清理置 failed（注明由 tcr_1796625630864 重跑完成）。
+**绕过姿势（在修之前有效）**：launchctl kickstart -k 重启 worker + pkill 残留
+profile chromium → /open → **等 ≥2 分钟空闲刷新**再发 /collect（14:04 与 14:40
+两次成功均为此节奏；/open 后 20 秒即发任务两次均挂死）。
+修复方向：_reset_browser_instances() 里先 try close 旧 ctx/pw 再置空；
+launch 加超时+失败标记 job failed 不挂死。
+
+### 五、当前挂起项（不推明天，只列等谁给什么）
+
+- ② 商品数定锤：等老大肉眼看百应详情页（1 分钟）。
+- 分层一期界面验收：等老大刷新回「行/不行」。
+- 分层二期（合作名单真导入）：等老大给名单来源。
+- worker 自愈 bug：建议 P1 立单，影响每天三班采集稳定性。
+- minimax 开放平台余额=0（402）：挂账等老大充值；现由 code-sub 环兜底，采集未卡死。
