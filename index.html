@@ -11971,6 +11971,18 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
   content:""; position:absolute; left:14px; right:14px; bottom:-1px; height:2px;
   background:var(--sb2-accent); border-radius:1px;
 }
+/* ★ feat/tab-declutter-20261207 (老大「精简吧」): 待办/知识库/任务/视频拆解 收进「更多 ▾」。
+   菜单 position:fixed 由 JS 按按钮 rect 定位——tab 栏 overflow-x:auto 会裁切 absolute 下拉 */
+.sb2-tln-more{ flex-shrink:0; }
+.sb2-tln-more-menu{
+  position:fixed; z-index:9999; background:var(--sb2-s1,#fff);
+  border:1px solid var(--sb2-border); border-radius:10px;
+  box-shadow:0 8px 24px rgba(0,0,0,.12); padding:6px; min-width:132px;
+}
+.sb2-tln-more-menu .sb2-tln-tab{ display:block; width:100%; text-align:left; padding:10px 12px; border-radius:6px; }
+.sb2-tln-more-menu .sb2-tln-tab:hover{ background:var(--sb2-s3); }
+.sb2-tln-more-menu .sb2-tln-tab.active{ color:var(--sb2-accent); }
+.sb2-tln-more-menu .sb2-tln-tab.active::after{ display:none; }
 .sb2-tln-detail-body{
   flex:1 1 auto; overflow-y:auto; padding:20px;
   font:400 13px/1.6 "PingFang SC",sans-serif; color:var(--sb2-t1);
@@ -16133,23 +16145,18 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
       <button class="sb2-tln-tab" data-tab="fans" onclick="sb2TlnSwitchTab('fans')">粉丝</button>
       <button class="sb2-tln-tab" data-tab="products" onclick="sb2TlnSwitchTab('products')">商品</button>
       <button class="sb2-tln-tab" data-tab="records" onclick="sb2TlnSwitchTab('records')">跟进记录</button>
-      <button class="sb2-tln-tab" data-tab="followups" onclick="sb2TlnSwitchTab('followups')">待办</button>
-      <button class="sb2-tln-tab" data-tab="knowledge" onclick="sb2TlnSwitchTab('knowledge')">知识库</button>
-      <!-- ★ r75 派单 tab 6 任务-达人关联 (贾维斯派单给小路, 老大已批「全部弄」):
-        - 新增第 8 个 tab "任务" (在 records 跟进记录后, 跟 followups 待办 平行但语义不同)
-        - 数据源: GET /api/tasks?talent_id={talentId} (server 已加 talent_id 过滤参数 cc7b6f8)
-        - 任务卡显示: 标题 / 状态 / 优先级 / 截止 / 创建人 / 关联达人 (当前达人, 用于解除关联)
-        - 操作: 解除关联 (PUT /api/tasks/{id} {talent_id: ''}) / 新建任务 (POST /api/tasks 带 talent_id)
-        - 跟 r74 (新 rail active 同步) + r78 (按钮红体系) + r73 (员工详情去蓝色) 联动设计哲学一致
-        - 跟既有 sb2TlnFetchPanelFollowUps / sb2TlnFetchPanelKnowledge 同款懒加载钩子模式
-        - 字段名铁律 (第 1 条): 渲染函数抄实测 /api/tasks?talent_id=xxx 真字段, 不凭印象 -->
-      <button class="sb2-tln-tab" data-tab="tasks" onclick="sb2TlnSwitchTab('tasks')">任务</button>
-      <!-- ★ feat/video-teardown (老大 2026-10-11「可以的」): 第 9 个 tab 视频拆解
-        - 数据源: GET /api/talent-videos?talent_id= / GET /api/talent-videos/jobs?talent_id=
-        - 发起: POST /api/talent-videos/teardown {talent_id, top_n} → worker 抓播放量TOP N带货视频
-                → 妙记转写 + glm-4v-plus 看画面 → glm-4.7 出拆解报告
-        - 视频播放: GET /api/talent-videos/<id>/file (Range 流) -->
-      <button class="sb2-tln-tab" data-tab="videos" onclick="sb2TlnSwitchTab('videos')">视频拆解</button>
+      <!-- ★ feat/tab-declutter-20261207 (老大「精简吧」): 待办/知识库/任务/视频拆解 收进「更多 ▾」。
+           四个 tab 功能与懒加载钩子原样保留（r75 任务关联 / feat/video-teardown 拆解链路不动），
+           只是入口收进下拉；菜单仍挂在 #sb2TlnDetailTabs 内，switch 的 active NodeList 覆盖得到 -->
+      <div class="sb2-tln-more">
+        <button class="sb2-tln-tab" id="sb2TlnMoreBtn" onclick="sb2TlnToggleMore()">更多 ▾</button>
+      </div>
+      <div class="sb2-tln-more-menu" id="sb2TlnMoreMenu" style="display:none">
+        <button class="sb2-tln-tab" data-tab="followups" onclick="sb2TlnSwitchTab('followups')">待办</button>
+        <button class="sb2-tln-tab" data-tab="knowledge" onclick="sb2TlnSwitchTab('knowledge')">知识库</button>
+        <button class="sb2-tln-tab" data-tab="tasks" onclick="sb2TlnSwitchTab('tasks')">任务</button>
+        <button class="sb2-tln-tab" data-tab="videos" onclick="sb2TlnSwitchTab('videos')">视频拆解</button>
+      </div>
     </div>
     <div class="sb2-tln-detail-body" id="sb2TlnDetailBody">
       <div class="sb2-tln-tab-panel active" data-panel="overview" id="sb2TlnPanelOverview"></div>
@@ -19535,7 +19542,7 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
      v2 (202609241444): 初始破缓存 + skip-device 守卫
      v3 (202609241420): probe 误导文案澄清 (fingerprint fallback → token-only) -->
 <script src="openclaw-client.js?v=ocowner1a20261008"></script>
-<script src="js/inline-07.js?v=lumama1a20261207"></script>
+<script src="js/inline-07.js?v=lumama2a20261207"></script>
 
 <!-- Match Result Modal -->
 <div class="product-modal-overlay" id="matchModalOverlay" onclick="closeMatchModal()">

@@ -3644,6 +3644,7 @@ function sb2TlnResetPanels(){
   }
   var tabs = document.querySelectorAll('#sb2TlnDetailTabs .sb2-tln-tab');
   tabs.forEach(function(t){ t.classList.toggle('active', t.dataset.tab === 'overview'); });
+  sb2TlnHideMore();
 }
 
 /* 切 tab + 懋加载钩子 (r78-④)
@@ -3655,6 +3656,10 @@ function sb2TlnSwitchTab(tab){
   _sb2TlnDetailCurrentTab = tab;
   var tabs = document.querySelectorAll('#sb2TlnDetailTabs .sb2-tln-tab');
   tabs.forEach(function(t){ t.classList.toggle('active', t.dataset.tab === tab); });
+  // ★ feat/tab-declutter-20261207: 更多菜单项激活时高亮「更多 ▾」并收起菜单
+  var moreBtn = document.getElementById('sb2TlnMoreBtn');
+  if (moreBtn) moreBtn.classList.toggle('active', ['followups','knowledge','tasks','videos'].indexOf(tab) >= 0);
+  sb2TlnHideMore();
   var panels = document.querySelectorAll('#sb2TlnDetailBody .sb2-tln-tab-panel');
   panels.forEach(function(p){ p.classList.toggle('active', p.dataset.panel === tab); });
   /* 懋加载钩子: tab 4 (products) / 5 (followups) / 7 (knowledge) / 8 (tasks ★r75) 首次切才 fetch */
@@ -3666,6 +3671,29 @@ function sb2TlnSwitchTab(tab){
   else if (tab === 'tasks' && !_sb2TlnDetailLoadedTabs.tasks) sb2TlnFetchPanelTasks(t.id);
   else if (tab === 'videos' && !_sb2TlnDetailLoadedTabs.videos) sb2TlnFetchPanelVideos(t.id);
 }
+
+/* ★ feat/tab-declutter-20261207: 「更多 ▾」下拉开关（fixed 定位防 tab 栏 overflow 裁切）+ 点外关闭 */
+function sb2TlnToggleMore(){
+  var m = document.getElementById('sb2TlnMoreMenu');
+  var b = document.getElementById('sb2TlnMoreBtn');
+  if (!m || !b) return;
+  if (m.style.display === 'block'){ m.style.display = 'none'; return; }
+  var r = b.getBoundingClientRect();
+  m.style.top = (r.bottom + 6) + 'px';
+  m.style.left = Math.max(8, r.right - 140) + 'px';
+  m.style.display = 'block';
+}
+function sb2TlnHideMore(){
+  var m = document.getElementById('sb2TlnMoreMenu');
+  if (m) m.style.display = 'none';
+}
+document.addEventListener('click', function(e){
+  var m = document.getElementById('sb2TlnMoreMenu');
+  if (!m || m.style.display !== 'block') return;
+  if (e.target && e.target.closest &&
+      (e.target.closest('#sb2TlnMoreMenu') || e.target.closest('#sb2TlnMoreBtn'))) return;
+  m.style.display = 'none';
+});
 
 /* 渲染所有 8 panel (简版, 字段名抄实测, ★r75 加 tasks panel) */
 function sb2TlnRenderAllPanels(t){
