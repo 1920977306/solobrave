@@ -13,13 +13,14 @@ def test_verdict_renderer_real_node_behavior():
     end = JS.index('/* ★ MVP1: 单行 HTML 渲染 */', start)
     helpers = JS[start:end]
     probe = r"""
-const green = sb2TalentsVerdictHtml({key:'green',emoji:'🟢',label:'值得联系',summary:'实测类目匹配 · 粉丝 12.2 万 · 联系方式已核验',gaps:[],action:''});
-if (!green.includes('v-green') || !green.includes('12.2 万')) throw new Error(green);
-const gray = sb2TalentsVerdictHtml({key:'gray',emoji:'⚪',label:'信息不足',summary:'关键判断字段不足',gaps:[{field:'followers',label:'粉丝数',status:'待核',action:'重新采集主页粉丝数'},{field:'contact',label:'联系方式',status:'未采集',action:'查看主页或私信补录'}],action:'重新采集主页粉丝数；查看主页或私信补录'});
-for (const text of ['v-gray','缺：粉丝数（待核）、联系方式（未采集）','补：重新采集主页粉丝数；查看主页或私信补录']) {
+const green = sb2TalentsVerdictHtml({key:'green',emoji:'🟢',label:'值得联系',summary:'实测类目匹配 · 粉丝 12.2 万',gaps:[],action:''});
+if (!green.includes('v-green') || !green.includes('12.2 万') || green.includes('联系方式')) throw new Error(green);
+const gray = sb2TalentsVerdictHtml({key:'gray',emoji:'⚪',label:'信息不足',summary:'关键判断字段不足',gaps:[{field:'followers',label:'粉丝数',status:'待核',action:'重新采集主页粉丝数'}],action:'重新采集主页粉丝数'});
+for (const text of ['v-gray','缺：粉丝数（待核）','补：重新采集主页粉丝数']) {
   if (!gray.includes(text)) throw new Error(gray);
 }
-const yellow = sb2TalentsVerdictHtml({key:'yellow',emoji:'🟡',label:'再看看',summary:'缺联系方式',gaps:[],action:''});
+if (gray.includes('联系方式')) throw new Error(gray);
+const yellow = sb2TalentsVerdictHtml({key:'yellow',emoji:'🟡',label:'再看看',summary:'粉丝超出区间',gaps:[],action:''});
 if (!yellow.includes('v-yellow')) throw new Error(yellow);
 const red = sb2TalentsVerdictHtml({key:'red',emoji:'🔴',label:'别碰',summary:'类目不匹配',gaps:[],action:''});
 if (!red.includes('v-red')) throw new Error(red);
