@@ -3547,6 +3547,29 @@ function sb2TlnFmtWan(n){
   return '0';
 }
 
+/* ★ fix/lumama-kpi-20261207: ocr_raw_fields 只读取值（带缓存），采集原始留档里的
+   直播/视频分块字段（live_settlement_ratio 等）不是表列，只能从 ocr JSON 读 */
+function sb2TlnOcr(t, key){
+  if (!t) return null;
+  if (t._ocrParsed === undefined) {
+    if (t.ocr_raw_fields && typeof t.ocr_raw_fields === 'object') {
+      t._ocrParsed = t.ocr_raw_fields;   // API 已解析成 dict（实测 12-07）
+    } else {
+      try { t._ocrParsed = t.ocr_raw_fields ? JSON.parse(t.ocr_raw_fields) : {}; }
+      catch(e){ t._ocrParsed = {}; }
+    }
+  }
+  var v = t._ocrParsed ? t._ocrParsed[key] : null;
+  return (v === undefined || v === null || v === '') ? null : v;
+}
+/* 占比/文本值显示：null/0/「0%」/「¥0」一律显「—」（无数据不装 0，璐妈妈案教训） */
+function sb2TlnDash(v){
+  if (v === null || v === undefined || v === '') return '—';
+  var s = String(v).trim();
+  if (s === '0' || s === '0.0' || s === '0%' || s === '0.0%' || s === '¥0' || s === '0.00') return '—';
+  return s;
+}
+
 /* 打开 drawer: fetch /api/talents/{id}, 渲染 7 panel
    复用既有 renderTalentDetail 7 tab 语义 (老大派单明确「复用既有 renderTalentDetail 7 tab」)
    数据契约实测 (大丸子 tal_1787213095215_841db3):
@@ -3691,12 +3714,14 @@ function sb2TlnRenderPanelOverview(t){
   html += '<div class="sb2-tln-metric-grid">';
   var kpis = [
     { label: '粉丝量', val: sb2TlnFmtWan(t.followers) },
-    { label: '总 GMV', val: sb2TlnFmtWan(t.total_gmv) },
-    { label: '视频 GPM', val: (Number(t.video_gpm) || 0).toFixed(0) },
-    { label: '直播 GPM', val: (Number(t.live_gpm) || 0).toFixed(0) },
-    { label: '带货商品数', val: String(t.product_count || t.total_products || 0) },
+    // ★ fix/lumama-kpi-20261207: 区间文本优先（total_gmv 数值是区间中值/0，直接显会写成「0」）
+    { label: '总 GMV', val: sb2TlnDash(t.total_gmv_text) !== '—' ? String(t.total_gmv_text) : (Number(t.total_gmv) ? sb2TlnFmtWan(t.total_gmv) : '—') },
+    { label: '视频 GPM', val: sb2TlnDash(t.video_gpm_text) !== '—' ? String(t.video_gpm_text) : (Number(t.video_gpm) ? Number(t.video_gpm).toFixed(0) : '—') },
+    { label: '直播 GPM', val: sb2TlnDash(sb2TlnOcr(t, 'live_gpm_text') || (Number(t.live_gpm) ? Number(t.live_gpm).toFixed(0) : null)) },
+    // total_products(本轮采集真值) 优先于 product_count(旧列，可能是过期值)
+    { label: '带货商品数', val: String(Number(t.total_products) || Number(t.product_count) || 0) },
     { label: '合作店铺数', val: String(t.total_shops || 0) },
-    { label: '平均件单价', val: (Number(t.average_price) || 0).toFixed(1) },
+    { label: '平均件单价', val: Number(t.average_price) ? '¥' + Number(t.average_price).toFixed(2) : '—' },
     { label: '评分', val: (Number(t.rating_score) || 0).toFixed(1) }
   ];
   kpis.forEach(function(k){
@@ -3729,26 +3754,79 @@ function sb2TlnRenderPanelOverview(t){
   el.innerHTML = html;
 }
 
-/* Panel 2: 带货 (带货明细) */
+/* Panel 2: 带货 —— ★ fix/lumama-kpi-20261207 重构为百应「带货分析」同构（老大注释⑤⑥）：
+   核心数据4卡（结算总额/带货商品数/合作店铺数/平均件单价）
+   + 直播带货数据块 + 视频带货数据块 + 带货商品最多品类TOP5 + 品牌集中度TOP5。
+   无直播/无数据一律「—」，不把 0 当数值显（璐妈妈案）。 */
 function sb2TlnRenderPanelSales(t){
   var el = document.getElementById('sb2TlnPanelSales');
   if (!el) return;
-  var rows = [
-    { label: '总 GMV', val: sb2TlnFmtWan(t.total_gmv) + (t.total_gmv_text ? ' (' + t.total_gmv_text + ')' : '') },
-    { label: '视频 GPM', val: (Number(t.video_gpm) || 0).toFixed(0) + (t.video_gpm_text ? ' (' + t.video_gpm_text + ')' : '') },
-    { label: '直播 GPM', val: (Number(t.live_gpm) || 0).toFixed(0) },
-    { label: '平均直播 GMV', val: sb2TlnFmtWan(t.avg_live_gmv) },
-    { label: '直播占比', val: (Number(t.live_ratio) || 0).toFixed(1) + '%' },
-    { label: '视频占比', val: (Number(t.video_ratio) || 0).toFixed(1) + '%' },
-    { label: '履约评分', val: (Number(t.fulfillment_score) || 0).toFixed(1) },
-    { label: '佣金要求', val: (Number(t.commission_requirement) || 0).toFixed(1) + '%' }
-  ];
-  var html = '<div class="sb2-tln-section"><div class="sb2-tln-section-title">带货明细</div>';
-  html += '<div class="sb2-tln-info-grid">';
-  rows.forEach(function(r){
-    html += '<div class="sb2-tln-info-item"><label>' + sb2TlnEsc(r.label) + '</label><div class="value">' + sb2TlnEsc(r.val) + '</div></div>';
-  });
-  html += '</div></div>';
+  var html = '';
+  function metricCard(label, val){
+    return '<div class="sb2-tln-metric-card"><div class="sb2-tln-metric-value">'
+      + sb2TlnEsc(val) + '</div><div class="sb2-tln-metric-label">' + sb2TlnEsc(label) + '</div></div>';
+  }
+  function infoItem(label, val){
+    return '<div class="sb2-tln-info-item"><label>' + sb2TlnEsc(label)
+      + '</label><div class="value">' + sb2TlnEsc(val) + '</div></div>';
+  }
+  function top5Block(title, dist){
+    if (!dist || typeof dist !== 'object' || Array.isArray(dist)) return '';
+    var entries = Object.keys(dist).map(function(k){ return [k, Number(dist[k]) || 0]; })
+      .filter(function(e){ return e[1] > 0; });
+    if (!entries.length) return '';
+    entries.sort(function(a, b){ return b[1] - a[1]; });
+    var rows = entries.slice(0, 5).map(function(e){
+      return '<div class="sb2-tln-fans-row"><span class="sb2-tln-fans-label">' + sb2TlnEsc(e[0])
+        + '</span><div class="sb2-tln-fans-bar"><div class="sb2-tln-fans-fill" style="width:'
+        + Math.min(100, e[1]) + '%"></div></div><span class="sb2-tln-fans-pct">'
+        + e[1].toFixed(2).replace(/\.?0+$/, '') + '%</span></div>';
+    }).join('');
+    return '<div class="sb2-tln-section"><div class="sb2-tln-section-title">' + sb2TlnEsc(title)
+      + '</div><div class="sb2-tln-fans-block">' + rows + '</div></div>';
+  }
+
+  // ① 核心数据 4 卡（同百应「核心数据」）
+  html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">核心数据</div>'
+    + '<div class="sb2-tln-metric-grid">'
+    + metricCard('结算总额', sb2TlnDash(t.total_gmv_text) !== '—' ? String(t.total_gmv_text) : (Number(t.total_gmv) ? sb2TlnFmtWan(t.total_gmv) : '—'))
+    + metricCard('带货商品数', String(Number(t.total_products) || Number(t.product_count) || 0))
+    + metricCard('合作店铺数', String(t.total_shops || 0))
+    + metricCard('平均件单价', Number(t.average_price) ? '¥' + Number(t.average_price).toFixed(2) : '—')
+    + '</div></div>';
+
+  // ② 直播带货数据块（无直播整块显「—」）
+  html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">直播带货数据</div>'
+    + '<div class="sb2-tln-info-grid">'
+    + infoItem('直播结算占比', sb2TlnDash(sb2TlnOcr(t, 'live_settlement_ratio') || (Number(t.live_ratio) ? Number(t.live_ratio).toFixed(1) + '%' : null)))
+    + infoItem('场均结算额', sb2TlnDash(sb2TlnOcr(t, 'live_avg_gmv_text') || t.avg_live_gmv_text || (Number(t.avg_live_gmv) ? sb2TlnFmtWan(t.avg_live_gmv) : null)))
+    + infoItem('直播 GPM', sb2TlnDash(sb2TlnOcr(t, 'live_gpm_text') || (Number(t.live_gpm) ? Number(t.live_gpm).toFixed(0) : null)))
+    + infoItem('带货商品数', sb2TlnDash(sb2TlnOcr(t, 'live_product_count')))
+    + infoItem('合作店铺数', sb2TlnDash(sb2TlnOcr(t, 'live_shop_count')))
+    + infoItem('直播平均件单价', sb2TlnDash(t.live_avg_price))
+    + '</div></div>';
+
+  // ③ 视频带货数据块
+  html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">视频带货数据</div>'
+    + '<div class="sb2-tln-info-grid">'
+    + infoItem('视频结算占比', sb2TlnDash(sb2TlnOcr(t, 'video_settlement_ratio') || (Number(t.video_ratio) ? Number(t.video_ratio).toFixed(1) + '%' : null)))
+    + infoItem('单视频结算额', sb2TlnDash(sb2TlnOcr(t, 'single_video_settlement') || sb2TlnOcr(t, 'video_scene_single')))
+    + infoItem('视频 GPM', sb2TlnDash(t.video_gpm_text) !== '—' ? String(t.video_gpm_text) : sb2TlnDash(Number(t.video_gpm) ? Number(t.video_gpm).toFixed(0) : null))
+    + infoItem('带货商品数', sb2TlnDash(sb2TlnOcr(t, 'video_product_count')))
+    + infoItem('合作店铺数', sb2TlnDash(sb2TlnOcr(t, 'video_shop_count')))
+    + infoItem('视频平均件单价', sb2TlnDash(t.video_avg_price))
+    + '</div></div>';
+
+  // ④ 双 TOP5（品类读表列，品牌读 ocr 留档；空则不显模块）
+  html += top5Block('带货商品最多品类TOP5', t.category_distribution);
+  html += top5Block('品牌集中度TOP5', sb2TlnOcr(t, 'cooperating_brands_distribution'));
+
+  // ⑤ 合作信息（履约/佣金，保留旧卡信息不丢）
+  html += '<div class="sb2-tln-section"><div class="sb2-tln-section-title">合作信息</div>'
+    + '<div class="sb2-tln-info-grid">'
+    + infoItem('履约评分', (Number(t.fulfillment_score) || 0).toFixed(1))
+    + infoItem('佣金要求', (Number(t.commission_requirement) || 0).toFixed(1) + '%')
+    + '</div></div>';
   el.innerHTML = html;
 }
 
