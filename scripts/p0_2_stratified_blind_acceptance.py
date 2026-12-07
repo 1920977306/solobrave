@@ -143,7 +143,7 @@ def independent_decision(talent, marks, benchmark):
 
     parts = {'category': category, 'followers': followers, 'rating': rating, 'shops': shops}
     total = sum(parts.values())
-    color = 'green' if total >= 70 else 'yellow' if total >= 50 else 'gray' if total >= 30 else 'red'
+    color = 'green' if total >= 65 else 'yellow' if total >= 45 else 'gray' if total >= 25 else 'red'
     gray_kind = ''
     if color == 'gray':
         category_ok = category > 0
@@ -274,13 +274,13 @@ def write_reports(prefix, comparisons, summary):
         '# P0-2 分层盲测验收', '',
         f"- 总体：{summary['population']} 位候选达人；固定种子：`{summary['seed']}`。",
         '- 方法：按生产颜色分层抽样；独立规则实现只看原始字段、实测标记和商品基准，判完后才对拍生产结论。',
-        '- 指标分离：结论正确率核对分项、总分、颜色、灰层类型和分数文案；信息不足识别率只统计存在未实测维度的样本。',
-        f"- 分层样本：{summary['sample']} 行；结论 {summary['conclusion_correct']}/{summary['sample']}"
+        '- 指标分离：规则一致率核对分项、总分、颜色、灰层类型和分数文案；信息不足识别率只统计存在未实测维度的样本。规则一致不等于商务真值正确。',
+        f"- 分层样本：{summary['sample']} 行；规则一致 {summary['conclusion_correct']}/{summary['sample']}"
         f"（{summary['conclusion_rate']:.1%}）；信息不足 {summary['info_correct']}/{summary['info_rows']}"
         f"（{summary['info_rate']:.1%}）。",
         f"- 总体分布：绿 {summary['distribution'].get('green', 0)} / 黄 {summary['distribution'].get('yellow', 0)}"
         f" / 灰 {summary['distribution'].get('gray', 0)} / 红 {summary['distribution'].get('red', 0)}。", '',
-        '| 达人 | 盲判 | 生产 | 分数构成 | 结论 | 信息不足 |', '|---|---|---|---|---|---|',
+        '| 达人 | 盲判 | 生产 | 分数构成 | 规则一致 | 信息不足 |', '|---|---|---|---|---|---|',
     ]
     for row in comparisons:
         info = '不适用' if not row['info_applicable'] else '✅' if row['info_ok'] else '❌ ' + '|'.join(row['info_errors'])
@@ -297,7 +297,7 @@ def write_reports(prefix, comparisons, summary):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--db', default=str(ROOT / 'data/solobrave.db'))
-    parser.add_argument('--seed', default='p0-2-v3-20261207')
+    parser.add_argument('--seed', default='p0-2-v4-20261207')
     parser.add_argument('--per-color', type=int, default=6)
     parser.add_argument('--report-prefix', help='可选：写入 <prefix>.md 和 <prefix>.csv')
     args = parser.parse_args()

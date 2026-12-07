@@ -17,7 +17,7 @@ const fixtures = [
   {key:'green',emoji:'🟢',label:'值得联系',summary:'综合匹配度达到联系标准',score_text:'类目40+粉丝25+评分20+店铺15=100',cls:'v-green'},
   {key:'yellow',emoji:'🟡',label:'再看看',summary:'综合匹配度中等，需商务复核',score_text:'类目0+粉丝25+评分10+店铺15=50',cls:'v-yellow'},
   {key:'gray',emoji:'⚪',label:'只缺类目',summary:'类目待补，粉丝已达标',score_text:'类目0+粉丝25+评分0+店铺8=33',cls:'v-gray'},
-  {key:'red',emoji:'🔴',label:'别碰',summary:'综合匹配度低于 30 分',score_text:'类目0+粉丝10+评分10+店铺8=28',cls:'v-red'}
+  {key:'red',emoji:'🔴',label:'别碰',summary:'综合匹配度低于 25 分',score_text:'类目0+粉丝0+评分20+店铺0=20',cls:'v-red'}
 ];
 for (const v of fixtures) {
   const html = sb2TalentsVerdictHtml(v);

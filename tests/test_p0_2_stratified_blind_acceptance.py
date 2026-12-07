@@ -22,7 +22,7 @@ def make_db(tmp_path):
     ''')
     talents = [
         ('green', '绿样例', 'prospect', '鞋靴', None, 120000, 5.0, 31),
-        ('yellow', '黄样例', 'prospect', '鞋靴', None, 20000, None, None),
+        ('yellow', '黄样例', 'prospect', '鞋靴', None, 5000, None, None),
         ('gray', '灰样例', 'prospect', '鞋靴', None, 6000000, None, None),
         ('red', '红样例', 'prospect', '母婴宠物', None, None, None, None),
     ]
@@ -64,7 +64,7 @@ def test_four_colors_and_metrics_are_independent(tmp_path):
     assert summary['info_rows'] == 3
     assert summary['info_correct'] == 3
     assert summary['passed'] is True
-    assert all(r['contact_verdict']['rule_version'] == 'p0-2-v3-weighted-100' for r in rows)
+    assert all(r['contact_verdict']['rule_version'] == 'p0-2-v4-weighted-65' for r in rows)
 
 
 def test_sampling_is_deterministic(tmp_path):
@@ -83,11 +83,11 @@ def test_negative_control_catches_wrong_score_and_untrusted_points(tmp_path):
     _, comparisons, _ = evaluate(make_db(tmp_path))
     yellow = copy.deepcopy(next(r for r in comparisons if r['id'] == 'yellow'))
     yellow['actual']['score_parts']['rating'] = 20
-    yellow['actual']['score'] = 85
+    yellow['actual']['score'] = 70
     yellow['actual']['key'] = 'green'
-    yellow['actual']['score_text'] = '类目40+粉丝25+评分20+店铺0=85'
+    yellow['actual']['score_text'] = '类目40+粉丝10+评分20+店铺0=70'
     talent = {'id': 'yellow', 'name': '黄样例', 'category': '鞋靴',
-              'followers': 20000, 'rating_score': None, 'total_shops': None,
+              'followers': 5000, 'rating_score': None, 'total_shops': None,
               'contact_verdict': yellow['actual']}
     result = blind.compare_row(talent, {'category': {'tier': '实测'},
                                        'followers': {'tier': '实测'}}, {'鞋靴'})
@@ -116,7 +116,8 @@ def test_report_contains_both_metrics(tmp_path):
     blind.write_reports(prefix, comparisons, summary)
     md = prefix.with_suffix('.md').read_text(encoding='utf-8')
     csv_text = prefix.with_suffix('.csv').read_text(encoding='utf-8-sig')
-    assert '结论 4/4（100.0%）' in md
+    assert '规则一致 4/4（100.0%）' in md
+    assert '规则一致不等于商务真值正确' in md
     assert '信息不足 3/3（100.0%）' in md
     assert '绿样例' in csv_text and '红样例' in csv_text
     assert '\r' not in csv_text

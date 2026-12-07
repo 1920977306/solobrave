@@ -32,7 +32,7 @@ def test_full_score_is_100_green_with_visible_breakdown():
     assert result['score'] == 100
     assert result['score_parts'] == {'category': 40, 'followers': 25, 'rating': 20, 'shops': 15}
     assert result['score_text'] == '类目40+粉丝25+评分20+店铺15=100'
-    assert result['rule_version'] == 'p0-2-v3-weighted-100'
+    assert result['rule_version'] == 'p0-2-v4-weighted-65'
 
 
 def test_related_category_requires_real_distribution_evidence():
@@ -87,10 +87,10 @@ def test_non_real_values_score_zero_instead_of_becoming_positive_evidence():
     assert result['key'] == 'red'
 
 
-def test_threshold_70_is_green():
-    talent = base(followers=5000, total_shops=0)
+def test_threshold_65_is_green_with_only_category_and_followers():
+    talent = base(rating_score=0, total_shops=0)
     result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
-    assert result['score'] == 70
+    assert result['score'] == 65
     assert result['key'] == 'green'
 
 
@@ -98,6 +98,15 @@ def test_threshold_50_is_yellow():
     talent = base(category='美妆', rating_score=4.2, total_shops=5)
     result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
     assert result['score'] == 50
+    assert result['key'] == 'yellow'
+
+
+def test_threshold_45_is_yellow():
+    talent = base(category='服饰内衣', category_distribution=json.dumps({'鞋靴': 10}),
+                  followers=0, total_shops=0)
+    result = tv.decide(talent, real('category', 'category_distribution', 'followers',
+                                    'rating_score', 'total_shops'))
+    assert result['score'] == 45
     assert result['key'] == 'yellow'
 
 
@@ -110,12 +119,20 @@ def test_threshold_30_is_gray_multiple():
     assert result['summary'] == '类目和粉丝都待补'
 
 
-def test_below_30_is_red_with_score_breakdown():
-    talent = base(category='美妆', followers=5000, rating_score=4.2, total_shops=1)
+def test_threshold_25_is_gray_only_category():
+    talent = base(category='美妆', rating_score=0, total_shops=0)
     result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
-    assert result['score'] == 28
+    assert result['score'] == 25
+    assert result['key'] == 'gray'
+    assert result['gray_kind'] == 'only_category'
+
+
+def test_below_25_is_red_with_score_breakdown():
+    talent = base(category='美妆', followers=0, rating_score=5, total_shops=0)
+    result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
+    assert result['score'] == 20
     assert result['key'] == 'red'
-    assert result['score_text'] == '类目0+粉丝10+评分10+店铺8=28'
+    assert result['score_text'] == '类目0+粉丝0+评分20+店铺0=20'
 
 
 def test_gray_only_category_has_exact_copy_and_one_gap():

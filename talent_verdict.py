@@ -5,7 +5,7 @@ import re
 import sqlite3
 
 
-RULE_VERSION = 'p0-2-v3-weighted-100'
+RULE_VERSION = 'p0-2-v4-weighted-65'
 CATEGORY_ALIASES = {'鞋靴箱包': '鞋靴', '箱包': '鞋靴', '鞋靴': '鞋靴'}
 
 
@@ -208,12 +208,12 @@ def decide(talent, marks=None, category_benchmark=None):
         'shops': _shops_score(talent, marks),
     }
     score = sum(score_parts.values())
-    if score >= 70:
+    if score >= 65:
         return _result('green', '值得联系', '🟢', '综合匹配度达到联系标准', score_parts)
-    if score >= 50:
+    if score >= 45:
         return _result('yellow', '再看看', '🟡', '综合匹配度中等，需商务复核', score_parts)
-    if score < 30:
-        return _result('red', '别碰', '🔴', '综合匹配度低于 30 分', score_parts)
+    if score < 25:
+        return _result('red', '别碰', '🔴', '综合匹配度低于 25 分', score_parts)
 
     category_ok = score_parts['category'] > 0
     followers_ok = score_parts['followers'] == 25
