@@ -23914,13 +23914,18 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json_error(404, 'Talent not found')
                 return
             existing = _talent_row_to_dict(row)
-            _before = dict(existing)  # ★ 2026-12-06 覆盖留版本：merge 前快照，diff 落历史表
+            _before = dict(existing)  # 归一化快照：merge 语义与历史 diff 使用
+            _raw_before = {_k: row[_k] for _k in _TALENT_SYNC_COLUMNS}  # DB 原值：只补空防隐性覆盖
             # ★ 2026-12-06 硬刷新通道（老大拍板）：__force_refresh 只认 admin ——
             #   跳过 suspect 护栏与只补空 merge，全字段新非空强写，旧值全部落历史表。
             _force = body.pop('__force_refresh', False) is True
             _overwrite = body.pop('__overwrite_mode', '') == 'collect'
-            if (_force or _overwrite) and not getattr(auth, 'is_admin', False):
-                self._send_json_error(403, '__force_refresh/__overwrite_mode 仅管理员可用')
+            _preserve_raw = body.pop('__preserve_raw_existing', False) is True
+            if (_force or _overwrite or _preserve_raw) and not getattr(auth, 'is_admin', False):
+                self._send_json_error(403, '__force_refresh/__overwrite_mode/__preserve_raw_existing 仅管理员可用')
+                return
+            if _preserve_raw and (_force or _overwrite):
+                self._send_json_error(400, '__preserve_raw_existing 只能用于只补空模式')
                 return
             _suspect = False
             if _force:
@@ -23940,6 +23945,12 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             existing['id'] = talent_id
             existing['updated_at'] = int(time.time() * 1000)
             row = _dict_to_talent_row(existing)
+            if _preserve_raw:
+                # 整行 UPDATE 会归一化历史值（如未识别 cooperation_status→available）。
+                # _before 也是归一化快照，恢复必须用 SQLite 原始行；merge 未改的字段逐列原样保留。
+                for _k in _TALENT_SYNC_COLUMNS:
+                    if existing.get(_k) == _before.get(_k):
+                        row[_k] = _raw_before.get(_k)
             conn.execute(
                 f"UPDATE talents SET {', '.join(f'{c} = ?' for c in _TALENT_SYNC_COLUMNS)} WHERE id = ?",
                 tuple(row[c] for c in _TALENT_SYNC_COLUMNS) + (talent_id,)

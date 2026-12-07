@@ -102,6 +102,18 @@ def archive_fields(collect_id):
     return {}, ''
 
 
+def is_empty_value(value):
+    """与服务端只补空口径一致：数值零及其字符串形态都算空哨兵，不是真实旧值。"""
+    if value is None or value == '' or value == 0 or value in ({}, [], '{}', '[]'):
+        return True
+    if isinstance(value, str):
+        try:
+            return float(value.strip()) == 0
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
 def same_value(field, db_value, collected):
     if field == 'followers':
         return verdict._followers_number(db_value) == verdict._followers_number(collected)
@@ -112,7 +124,7 @@ def verify_result(target, before, started_ms, collect_id):
     after, marks = snapshot(target['id'])
     overwritten = []
     for field, old in before.items():
-        if field == 'updated_at' or old in (None, '', 0, {}, [], '{}', '[]'):
+        if field == 'updated_at' or is_empty_value(old):
             continue
         if after.get(field) != old:
             overwritten.append({'field': field, 'old': old, 'new': after.get(field)})
@@ -134,7 +146,7 @@ def verify_result(target, before, started_ms, collect_id):
         old = before.get(field)
         # 旧值非空时 worker 的只补空 merge 不会改变值；只有本次采到完全相同值才允许
         # 将 P0-1 标记从待核/过期改成实测。不同值保留旧值并明确失败。
-        if old not in (None, '', 0) and same_value(field, new, collected.get(field)):
+        if not is_empty_value(old) and same_value(field, new, collected.get(field)):
             same_verified.append(field)
             continue
         return False, (f'{field} 未取得可落库的新实测值；旧值保留，采集值='
@@ -225,9 +237,22 @@ def cmd_plan(args):
 def cmd_run(args):
     started = time.time()
     before_rows = load_rows()
-    selected = targets(before_rows, args.phase)
-    original_total = len(selected)
-    selected = selected[args.start:args.start + args.limit if args.limit else None]
+    by_id = {r['id']: r for r in before_rows}
+    plan_path = ROOT / 'data' / f'p0-2-{args.phase}-plan.json'
+    plan = json.loads(plan_path.read_text(encoding='utf-8'))
+    planned = plan['targets']
+    original_total = len(planned)
+    planned = planned[args.start:args.start + args.limit if args.limit else None]
+    selected = []
+    for entry in planned:
+        target = by_id.get(entry['id'])
+        if not target:
+            selected.append(entry)
+            continue
+        # 使用固定计划里的 gray_kind；即使中途有人转绿，后续序号也不会漂移。
+        target['contact_verdict'] = dict(target.get('contact_verdict') or {})
+        target['contact_verdict']['gray_kind'] = entry['gray_kind']
+        selected.append(target)
     path = Path(args.report) if args.report else ROOT / 'data' / (
         f'p0-2-{args.phase}-run-{time.strftime("%Y%m%d-%H%M%S")}.json')
     report = {'phase': args.phase, 'original_total': original_total,

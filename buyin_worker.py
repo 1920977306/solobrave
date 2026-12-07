@@ -5669,10 +5669,29 @@ def _collect_only_empty(row):
     return bool(row.get('only_empty')) or row.get('requester') == COLLECT_REQUESTER_FILL_EMPTY
 
 
+class CollectIdentityMismatch(RuntimeError):
+    """只补空采集页面与目标达人不一致，禁止任何业务写入。"""
+
+
+def _normalize_collect_identity_name(value):
+    """严格归一化：兼容全半角、空白和大小写，不做模糊/包含匹配。"""
+    import unicodedata
+    return ''.join(unicodedata.normalize('NFKC', str(value or '')).split()).casefold()
+
+
+def _assert_collect_identity(target_name, actual_page_name):
+    """归档顶层 douyin_id 来自请求参数，不能证明页面身份；只信提取到的页面昵称。"""
+    expected = _normalize_collect_identity_name(target_name)
+    actual = _normalize_collect_identity_name(actual_page_name)
+    if not expected or not actual or expected != actual:
+        raise CollectIdentityMismatch(
+            f'页面身份不一致，已禁止写入: 目标={target_name!r}，实际页面={actual_page_name!r}')
+
+
 def _collect_put_body(fields, only_empty=False, suspect_cache=False):
     """默认采集保持覆盖留版本；显式只补空单不得携带任何覆盖/刷新通道。"""
     if only_empty:
-        body = dict(fields)
+        body = {**fields, '__preserve_raw_existing': True}
     else:
         body = {**fields, '__overwrite_mode': 'collect',
                 '__refresh_fields': list(COLLECT_REFRESH_FIELDS)}
@@ -5789,6 +5808,11 @@ def _run_collect_impl(row):
             fields['risk_rating'] = verdict
             fields['ai_analysis'] = analysis_text
             log(f'[Job] {cid} 评估结论: {verdict}')
+
+        # ── 写库前身份闸：只补空任务必须严格命中目标，串号时连 POST 也不允许 ──
+        if _collect_only_empty(row):
+            _assert_collect_identity(name, fields.get('name'))
+            log(f'[Job] {cid} 页面身份核验通过: {fields.get("name")}')
 
         # ── 写库：POST 优先（服务端去重），重名/已存在则 PUT 更新（管理员身份，可更新主库）──
         _job_set(cid, stage='写入达人库')
