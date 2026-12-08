@@ -177,3 +177,104 @@ def test_followers_exact_twenty_percent_boundary_is_allowed(talent_db, monkeypat
     status, _ = run_put({'followers': 1200, '__preserve_raw_existing': True})
     assert status == 200
     assert read_row(talent_db)['followers'] == 1200
+
+
+def set_identity_and_category(path, douyin_id='dapeishi_w', name='搭配师W', category='服饰内衣'):
+    conn = sqlite3.connect(path)
+    conn.execute(
+        'UPDATE talents SET douyin_id = ?, name = ?, category = ? WHERE id = ?',
+        (douyin_id, name, category, 'tal_preserve'))
+    conn.commit()
+    conn.close()
+
+
+def read_identity_fields(path):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute(
+        'SELECT name, douyin_id, category, cooperation_status FROM talents WHERE id = ?',
+        ('tal_preserve',)).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def test_verified_same_id_rename_updates_only_name_and_keeps_history(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_identity_and_category(talent_db)
+    status, payload = run_put({
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w',
+        'category': '新类目不应覆盖', 'city': '杭州',
+        '__preserve_raw_existing': True, '__rename_verified': True,
+    })
+    assert status == 200
+    assert read_identity_fields(talent_db) == {
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w',
+        'category': '服饰内衣', 'cooperation_status': '不合作',
+    }
+    assert payload['city'] == '杭州'
+    rows = history(talent_db)
+    assert len(rows) == 1
+    assert rows[0]['field'] == 'name'
+    assert rows[0]['old_value'] == '"搭配师W"'
+    assert rows[0]['new_value'] == '"DAP女鞋姐妹团"'
+    assert rows[0]['source'] == 'verified_rename'
+
+
+def test_rename_marker_with_different_id_is_rejected(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_identity_and_category(talent_db)
+    status, payload = run_put({
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'another_account',
+        '__preserve_raw_existing': True, '__rename_verified': True,
+    })
+    assert status == 403
+    assert '旧抖音号' in payload['error']
+    assert read_identity_fields(talent_db)['name'] == '搭配师W'
+    assert history(talent_db) == []
+
+
+def test_rename_marker_with_empty_db_id_is_rejected(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_identity_and_category(talent_db, douyin_id='')
+    status, payload = run_put({
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w',
+        '__preserve_raw_existing': True, '__rename_verified': True,
+    })
+    assert status == 403
+    assert '非空且一致' in payload['error']
+    assert read_identity_fields(talent_db)['name'] == '搭配师W'
+
+
+def test_non_admin_cannot_use_rename_marker(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=False)
+    set_identity_and_category(talent_db)
+    status, _ = run_put({
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w',
+        '__preserve_raw_existing': True, '__rename_verified': True,
+    })
+    assert status == 403
+    assert read_identity_fields(talent_db)['name'] == '搭配师W'
+
+
+def test_rename_marker_requires_preserve_channel(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_identity_and_category(talent_db)
+    status, payload = run_put({
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w',
+        '__rename_verified': True,
+    })
+    assert status == 400
+    assert '只能与只补空模式' in payload['error']
+    assert read_identity_fields(talent_db)['name'] == '搭配师W'
+
+
+def test_same_id_without_rename_marker_still_preserves_old_name(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_identity_and_category(talent_db)
+    status, _ = run_put({
+        'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w',
+        '__preserve_raw_existing': True,
+    })
+    assert status == 200
+    assert read_identity_fields(talent_db)['name'] == '搭配师W'
+    assert history(talent_db) == []

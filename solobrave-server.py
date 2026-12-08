@@ -23921,12 +23921,28 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             _force = body.pop('__force_refresh', False) is True
             _overwrite = body.pop('__overwrite_mode', '') == 'collect'
             _preserve_raw = body.pop('__preserve_raw_existing', False) is True
-            if (_force or _overwrite or _preserve_raw) and not getattr(auth, 'is_admin', False):
-                self._send_json_error(403, '__force_refresh/__overwrite_mode/__preserve_raw_existing 仅管理员可用')
+            _rename_verified = body.pop('__rename_verified', False) is True
+            if (_force or _overwrite or _preserve_raw or _rename_verified) and not getattr(auth, 'is_admin', False):
+                self._send_json_error(403, '__force_refresh/__overwrite_mode/__preserve_raw_existing/__rename_verified 仅管理员可用')
                 return
             if _preserve_raw and (_force or _overwrite):
                 self._send_json_error(400, '__preserve_raw_existing 只能用于只补空模式')
                 return
+            if _rename_verified:
+                # 窄通道：只补空模式下，同号改名只允许覆盖 name；服务端独立核对 DB 旧号。
+                old_id = str(_before.get('douyin_id') or '').strip().casefold()
+                new_id = str(body.get('douyin_id') or '').strip().casefold()
+                new_name = str(body.get('name') or '').strip()
+                if not _preserve_raw:
+                    self._send_json_error(400, '__rename_verified 只能与只补空模式一起使用')
+                    return
+                if not old_id or not new_id or old_id != new_id:
+                    self._send_json_error(403, '同号改名要求数据库旧抖音号与本次主页抖音号非空且一致')
+                    return
+                if not new_name or new_name == str(_before.get('name') or '').strip():
+                    self._send_json_error(400, '同号改名必须提供不同的新昵称')
+                    return
+                logger.info(f'  [PUT-TALENT] {talent_id} 已核验同号改名（仅 name 覆盖）: {_before.get("name")} → {new_name}')
             _suspect = False
             if _force:
                 logger.info(f'  [PUT-TALENT] {talent_id} 🔥 硬刷新（admin）：{len([k for k in body if not k.startswith(chr(95))])} 字段强写+留版本')
@@ -23953,12 +23969,14 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                                    f'{_followers_review["old"]} -> {_followers_review["new"]}')
             # ★ fix/talent-full-sync: PUT merge 默认只补空值严禁覆盖 (老大硬约束)；
             #   例外①采集覆盖模式 __overwrite_mode='collect'；例外②__force_refresh（admin）；
-            #   例外③只补空通道的粉丝 ±20% 漂移（仅 admin、仅 followers、旧值留历史）。
+            #   例外③只补空通道的粉丝 ±20% 漂移；例外④已核验同号改名（均仅 admin、留历史）。
             #   ⚠️ suspect 时覆盖模式自动降级回只补空——兜底值绝不能冲掉老真值。
             existing = _merge_talent_only_empty(
                 existing, body, overwrite=bool((_force or _overwrite) and not _suspect))
             if _followers_drift and _followers_drift['action'] == 'update':
                 existing['followers'] = body['followers']
+            if _rename_verified:
+                existing['name'] = body['name']
             existing['id'] = talent_id
             existing['updated_at'] = int(time.time() * 1000)
             row = _dict_to_talent_row(existing)
@@ -23985,7 +24003,8 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     [(talent_id, k,
                       json.dumps(_before.get(k), ensure_ascii=False, default=str),
                       json.dumps(existing.get(k), ensure_ascii=False, default=str),
-                      _hist_src, int(time.time() * 1000)) for k in _hist])
+                      'verified_rename' if k == 'name' and _rename_verified else _hist_src,
+                      int(time.time() * 1000)) for k in _hist])
                 conn.commit()
                 logger.info(f'  [PUT-TALENT] {talent_id} 留版本 {len(_hist)} 字段（{_hist_src}）')
             # ★ feat/field-marks (P0-1 2026-12-07): 字段可信度标记——本次实际变更的字段

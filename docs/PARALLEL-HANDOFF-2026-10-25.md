@@ -183,7 +183,8 @@ curl -s -X POST "http://127.0.0.1:8092/admin/api/plan-scan?token=$TOKEN" \
 | `daren_bot/login_watcher.py`（新）| A 边 | 2026-10-25 18:00 | ✅ 18:10 已交 | 登录态巡检线程 |
 | `daren_bot/worker.py` | A 边 | 2026-10-25 17:40 | ✅ 18:10 已交 | 只改 `_fail` 展示层 |
 | `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / 补采相关测试 | A 边 | 2026-12-07 22:24 | ✅ 已交（a301bb4） | 灰层补采只补空：固定计划 ID、防整行 UPDATE 隐性归一化、生产旧值恢复与试点验收 |
-| `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / `scripts/p0_2_replay_identity.py` / 相关测试 | A 边 | 2026-12-08 本轮 | ✅ 本轮已交（本提交） | 串号定位与粉丝漂移：取消首行盲选、搜索列表就绪等待、精确选行、点击后目标昵称校验及最多 2 次重试；粉丝 ±20% 内更新留历史、超幅字段级转人工；四归档仅离线回放，零新采集。归档无点击前搜索 DOM，目标排位/当时加载状态不可判定；四份请求抖音号均等于最终错误页抖音号，需人工核对是否错号或改名。聚焦 162 passed；全仓 2226 passed / 15 skipped / 5 failed，5 项在基点 a301bb4 隔离复跑同样失败，属既有红灯 |
+| `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / `scripts/p0_2_replay_identity.py` / 相关测试 | A 边 | 2026-12-08 本轮 | ✅ 已交（76ebe5a） | 串号定位与粉丝漂移：取消首行盲选、搜索列表就绪等待、精确选行、点击后目标昵称校验及最多 2 次重试；粉丝 ±20% 内更新留历史、超幅字段级转人工；四归档仅离线回放，零新采集。归档无点击前搜索 DOM，目标排位/当时加载状态不可判定；归档 `fields.douyin_id` 可能在提取缺失时由请求参数回填，不能证明页面身份，四个样本需另做主页核验。聚焦 162 passed；全仓 2226 passed / 15 skipped / 5 failed，5 项在基点 a301bb4 隔离复跑同样失败，属既有红灯 |
+| `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_replay_identity.py` / 身份相关测试 | A 边（Kimi 隔离 clone） | 2026-12-09 本轮 | ⏳ 本轮交 | 同号改名：主页真源支持平台 XHR `aweme_id`、主页 profile `account_douyin` 或可见主页抖音号文本，搜索卡片/URL/请求回填不作身份真值；同号昵称不同更新 `name` 并留历史，异号拒绝。四人只读核对：两例异号拒绝、两例同号同名；生产未部署，24 人试点未启动 |
 | `daren_bot/executors.py` | A 边 | 2026-10-25 17:40 | ✅ 18:10 已交 | `NeedLogin` 异常 + 不回退 + 通道探活 |
 | `daren_bot/handler.py` | A 边 | 2026-10-25 18:05 | ✅ 18:10 已交 | 只在 `_route_product` 加前置预检 |
 | `daren_bot/config.py` / `main.py` / `admin.py` | A 边 | 2026-10-25 18:05 | ✅ 18:10 已交 | 告警配置 / 启动巡检 / 后台告警区 |
@@ -14160,3 +14161,26 @@ launch 加超时+失败标记 job failed 不挂死。
   防整行 UPDATE 把未改的历史状态隐性归一化。脚本改为固定计划 ID 取人，数值零字符串统一按空哨兵处理。
 - 四个真实串号样本均有反向测试，另测身份一致放行及写库前无达人 POST/PUT；相关回归 **99 passed**。
   worker 已重载，`browser_up=true / logged_in=true / queue_pending=0`；不得因守卫已补就自行续采，当前仍是停批状态。
+
+
+
+## §223 灰层补采身份口径：同号改名与四账号主页核验（2026-12-09，Kimi 隔离 clone，未部署）
+
+- 决策卡：服务「选达人」=是；服务「训练 AI」=否；客户能看到=否。只修达人身份与只补空写入闸，不碰商品匹配。
+- 工作区：`/Users/qichen/Documents/kimi/tasks/2026-09-30/15-47-22-6b6fc1a8/solobrave-identity-20261209`，基点 `76ebe5ad691a3f83349bc20bacedc01394c36837`。
+- 身份真源收窄为三类：同字典 `nickname + aweme_id`（`profile_xhr_aweme_id`）、仅 `/homePage/author/profile` 同字典 `nickname + account_douyin`（`profile_xhr_account_douyin`）、页面可见抖音号（`profile_visible_douyin_id`）。搜索响应 `aweme_id` 只辅助选卡片；URL、请求参数、归档请求回填均不能证明主页身份。
+- 真机解析缺口：平台主页接口实际返回 `account_douyin`，旧解析器只认 `aweme_id`。现已补齐，最终写库闸 `_assert_collect_identity` 同步接受三种合法来源；异号、缺主页真源继续拒绝。
+- 写入口径：同号且昵称不同才允许改名，更新 `name` 并写 `talent_field_history`；其他非空字段仍只补空。服务端 `__rename_verified` 仍为 admin-only，且数据库旧号与请求主页号必须非空一致。`__preserve_raw_existing` 保持原始行逐列保留。
+- 隔离修复：`buyin_worker.py` 不再把 `/Users/qichen/solobrave-prod` 插到模块搜索路径首位，改为当前文件目录，避免隔离测试偷读生产旧模块；生产数据目录 `PROD_DIR` 未改。
+- 四账号只读真机核对（每次均 `business_writes=0 / llm_calls=0 / detail_tabs_visited=0`）：
+
+| 原达人 | 当前主页身份 | 结论 |
+|---|---|---|
+| 搭配师W / `dapeishi_w` | DAP女鞋姐妹团 / `73538469694` | 异号拒绝 |
+| 嘉嘉嘉曼（生活版）/ `awen3339` | 红警直播阿文 / `348981681` | 异号拒绝 |
+| 海贸箱包有限公司 / `68490669373` | 海贸箱包有限公司 / `68490669373` | 同号同名，归档“嘉鹅”候选不得当改名 |
+| 明赫箱包7 / `50215117403` | 明赫箱包7 / `50215117403` | 同号同名，归档“嘉鹅”候选不得当改名 |
+
+- 核对证据在仓库外 `identity_probe_20261209/results/`；中文核对表为 `identity_probe_20261209/四账号主页身份核对表.md`，未提交。四个真实样本没有“同号改名”样本，因此改名放行只有构造测试覆盖，不宣称真机改名样本已验收。
+- 验证：身份聚焦 **63 passed**；路径修复交叉回归 **48 passed**；`py_compile`、`git diff --check` 通过。全仓 **2248 passed / 19 skipped / 6 failed**；六项失败在未修改基点 `76ebe5a` 的正确 worktree 中复跑也全部失败，属于既有红灯，不纳入本轮身份修复冒充全绿。
+- 边界：生产 worker 未部署本轮代码，生产业务库零写入；24 人试点未启动，第二批 143 人未启动。恢复试点仍卡在生产 worker 未加载新逻辑，需协调边部署后再评估，不在本轮自行续采。

@@ -51,7 +51,8 @@ from pathlib import Path
 #   装不下「贾维斯自己」（Code 订阅 Anthropic 环），
 #   商品采集 / 报告摘要链只剩套餐 key 一个活环（老大：「kimi 没额度只能你来」）。
 import sys as _sys
-_sys.path.insert(0, str(Path('/Users/qichen/solobrave-prod')))
+# 必须以当前文件所在仓库为根：隔离 worktree/clone 不能偷读 prod 的旧模块。
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buyin_auth  # noqa: E402  ★ 登录态判定的**单一真源**（见 buyin_auth.py）
 from daren_bot import llm_channels  # noqa: E402
 from daren_bot import llm_text  # noqa: E402
@@ -1184,10 +1185,11 @@ def _search_and_open(page, name, douyin_id, cid):
 
 
 def _search_and_open_once(page, name, douyin_id, cid):
-    """在达人广场搜索并点开目标达人主页，返回 (profile_page, picked_name)。
-    抖音号优先，但搜索结果的抖音号或昵称也必须精确匹配，禁止盲选首行。"""
+    """返回 (profile_page, picked_name, identity)；搜索响应仅选行，主页响应才核验。"""
     id_driven = bool(douyin_id)
     search_term = douyin_id if id_driven else name
+    search_xhr = []
+    _attach_sniffer(page, search_xhr)
     page.goto(BUYIN_SQUARE, timeout=60000)
     page.wait_for_load_state('domcontentloaded')
     _human_sleep(2.5, 4)
@@ -1255,7 +1257,8 @@ def _search_and_open_once(page, name, douyin_id, cid):
         raise SearchNoMatch(
             f'搜索列表未加载完成或没有结果，昵称可能有误或号已注销: {name}') from exc
 
-    picked, picked_name = _pick_result_row(page, name, douyin_id, cid, id_driven=id_driven)
+    picked, picked_name = _pick_result_row(
+        page, name, douyin_id, cid, id_driven=id_driven, search_xhr=search_xhr)
 
     # 点击前先记录已打开页面，用于识别新开的 profile 标签页
     with page.context.expect_page(timeout=15000) as pop:
@@ -1269,8 +1272,8 @@ def _search_and_open_once(page, name, douyin_id, cid):
         profile.wait_for_load_state('domcontentloaded')
         _human_sleep(2, 3)
         if 'daren-profile' in profile.url:
-            _verify_profile_identity(profile, name, picked_name, douyin_id, cid)
-            return profile, picked_name
+            identity = _verify_opened_profile(profile, name, picked_name, douyin_id, cid)
+            return profile, picked_name, identity
     except RuntimeError:
         raise
     except Exception:
@@ -1278,13 +1281,13 @@ def _search_and_open_once(page, name, douyin_id, cid):
     # 情况二：当前页直接跳转
     _human_sleep(2, 3)
     if 'daren-profile' in page.url:
-        _verify_profile_identity(page, name, picked_name, douyin_id, cid)
-        return page, picked_name
+        identity = _verify_opened_profile(page, name, picked_name, douyin_id, cid)
+        return page, picked_name, identity
     # 兜底：从现有页面里找 daren-profile
     for p in page.context.pages:
         if 'daren-profile' in p.url:
-            _verify_profile_identity(p, name, picked_name, douyin_id, cid)
-            return p, picked_name
+            identity = _verify_opened_profile(p, name, picked_name, douyin_id, cid)
+            return p, picked_name, identity
     raise RuntimeError('点击后未进入达人主页')
 
 
@@ -1329,13 +1332,21 @@ def _row_has_douyin_id(row_text, douyin_id):
                      r'(?![A-Za-z0-9_])', str(row_text or '')) is not None
 
 
-def _select_result_row(rows, name, douyin_id):
-    """纯选择规则：抖音号优先；无抖音号文本时只允许昵称精确匹配置底。"""
+def _select_result_row(rows, name, douyin_id, search_xhr=None):
+    """选行可用平台搜索响应定位改名账号，但它永远不能替代主页身份核验。"""
     expected = _normalize_result_name(name)
+    expected_id = _normalize_result_name(douyin_id)
     if douyin_id:
         for index, row in enumerate(rows):
             if _row_has_douyin_id(row.get('row_text'), douyin_id):
                 return index, row, '抖音号精确匹配'
+        platform_matches = [item for item in _profile_xhr_identities(search_xhr)
+                            if _normalize_result_name(item['actual_douyin_id']) == expected_id]
+        for index, row in enumerate(rows):
+            nick = _normalize_result_name(row.get('nick'))
+            if nick and any(_normalize_result_name(item['actual_name']) == nick
+                            for item in platform_matches):
+                return index, row, '平台搜索响应 aweme_id 精确匹配（仅供选行）'
     for index, row in enumerate(rows):
         if expected and _normalize_result_name(row.get('nick')) == expected:
             return index, row, '昵称精确匹配'
@@ -1344,7 +1355,7 @@ def _select_result_row(rows, name, douyin_id):
         + (f'（抖音号 {douyin_id}）' if douyin_id else ''))
 
 
-def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
+def _pick_result_row(page, name, douyin_id, cid, id_driven=False, search_xhr=None):
     """枚举并记录 DOM 顺序，再按精确身份选行；id_driven 不再拥有首行特权。"""
     # 平台 2026-10 改版：list-table-info-right-name 下线，
     # 新 DOM 为 auxo-dorami-info-card-title-content > span.index-module__title___<hash>。
@@ -1413,7 +1424,8 @@ def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
                    'fans': r['fans']} for r in rows]
     log(f'  [Collect] 点击前候选(DOM顺序): {json.dumps(candidates, ensure_ascii=False)}')
     try:
-        index, selected, reason = _select_result_row(rows, name, douyin_id)
+        index, selected, reason = _select_result_row(
+            rows, name, douyin_id, search_xhr=search_xhr)
     except SearchNoMatch:
         _dump_page(page, 'search_no_exact_match', cid)
         raise
@@ -1422,16 +1434,78 @@ def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
     return selected['row'], selected['nick']
 
 
-def _verify_profile_identity(profile, name, picked_name, douyin_id, cid):
-    """点击后必须出现目标昵称；选中行昵称不能替代目标，否则错误抖音号会带错人通过。"""
+def _profile_xhr_identities(xhr_entries):
+    """提取平台身份记录；搜索卡片/URL 参数不能冒充主页身份。
+
+    aweme_id 继续支持广场/搜索记录，但仅供后续选行与主页昵称交叉筛选。
+    account_douyin 只接受主页 /homePage/author/profile 的同字典真值，避免把
+    其他搜索响应里的同名字段升级成主页证据。调用方还需用主页可见昵称筛选。
+    """
+    found = []
+    seen_objects = set()
+
+    def walk(value, url):
+        if isinstance(value, (dict, list)):
+            marker = id(value)
+            if marker in seen_objects:
+                return
+            seen_objects.add(marker)
+        if isinstance(value, dict):
+            nickname = str(value.get('nickname') or '').strip()
+            aweme_id = str(value.get('aweme_id') or '').strip()
+            account_douyin = str(value.get('account_douyin') or '').strip()
+            if nickname and aweme_id:
+                found.append({'actual_douyin_id': aweme_id,
+                              'actual_name': nickname, 'url': url,
+                              'id_source': 'profile_xhr_aweme_id'})
+            if nickname and account_douyin and '/homePage/author/profile' in url:
+                found.append({'actual_douyin_id': account_douyin,
+                              'actual_name': nickname, 'url': url,
+                              'id_source': 'profile_xhr_account_douyin'})
+            for child in value.values():
+                walk(child, url)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child, url)
+
+    for item in xhr_entries or []:
+        if isinstance(item, dict) and 'body' in item:
+            walk(item.get('body'), str(item.get('url') or ''))
+    unique = {}
+    for item in found:
+        key = (_normalize_result_name(item['actual_name']),
+               _normalize_result_name(item['actual_douyin_id']),
+               item['id_source'])
+        if key not in unique:
+            unique[key] = item
+    return list(unique.values())
+
+
+def _visible_profile_douyin_id(head):
+    """可见主页顶部的「抖音号：…」可作补充真源；不接受 URL 中的参数。"""
+    lines = [line.strip() for line in str(head or '').split('\n') if line.strip()]
+    for index, line in enumerate(lines[:100]):
+        match = re.search(r'抖音号\s*[:：]?\s*([A-Za-z0-9_.-]+)', line)
+        if match:
+            return match.group(1)
+        if re.fullmatch(r'抖音号\s*[:：]?', line) and index + 1 < len(lines):
+            candidate = lines[index + 1]
+            if re.fullmatch(r'[A-Za-z0-9_.-]+', candidate):
+                return candidate
+    return ''
+
+
+def _verify_profile_identity(profile, name, picked_name, douyin_id, cid, xhr_bucket=None):
+    """返回主页身份证据；同号改名可过，异号或缺少主页真源一律拒绝。"""
     normalized_name = _normalize_result_name(name)
+    normalized_picked = _normalize_result_name(picked_name)
     normalized_id = _normalize_result_name(douyin_id)
-    # 只有调用方根本没提供独立昵称（name 就是抖音号）时才退到选中行昵称。
-    ok_names = ({_normalize_result_name(picked_name)}
-                if not normalized_name or normalized_name == normalized_id
-                else {normalized_name})
     head = ''
     read_error = None
+    actual_name = ''
+    actual_id = ''
+    id_source = ''
+    evidence_urls = []
     for _ in range(20):
         try:
             if profile.is_closed():
@@ -1444,19 +1518,97 @@ def _verify_profile_identity(profile, name, picked_name, douyin_id, cid):
         except Exception as exc:
             read_error = exc
             head = ''
-        lines = [_normalize_result_name(line) for line in head.split('\n') if line.strip()]
-        if any(line in ok_names for line in lines[:80]):
-            log(f'  [Collect] 身份核验通过: {picked_name or name}')
-            return
-        if len(head) > 1500:
+        raw_lines = [line.strip() for line in head.split('\n') if line.strip()]
+        lines = [_normalize_result_name(line) for line in raw_lines]
+        visible = set(lines[:80])
+        # 搜索卡片昵称只有同时出现在主页顶部，才可作为“改名后的昵称”候选。
+        if normalized_picked and normalized_picked in visible:
+            actual_name = picked_name.strip()
+        elif normalized_name and normalized_name in visible:
+            actual_name = name.strip()
+        else:
+            actual_name = ''
+
+        xhr_matches = []
+        if actual_name:
+            normalized_actual = _normalize_result_name(actual_name)
+            xhr_matches = [item for item in _profile_xhr_identities(xhr_bucket)
+                           if _normalize_result_name(item['actual_name']) == normalized_actual]
+        xhr_ids = {_normalize_result_name(item['actual_douyin_id']) for item in xhr_matches}
+        visible_id = _visible_profile_douyin_id(head)
+        if len(xhr_ids) == 1:
+            actual_id = xhr_matches[0]['actual_douyin_id']
+            id_source = xhr_matches[0]['id_source']
+            evidence_urls = sorted({item['url'] for item in xhr_matches if item['url']})
+            if visible_id and _normalize_result_name(visible_id) != next(iter(xhr_ids)):
+                raise ProfileIdentityMismatch(
+                    f'主页身份证据冲突：可见抖音号={visible_id}，平台 aweme_id={actual_id}')
+        elif len(xhr_ids) > 1:
+            raise ProfileIdentityMismatch(f'主页平台响应出现多个同名抖音号，身份未核验: {sorted(xhr_ids)}')
+        elif visible_id:
+            actual_id = visible_id
+            id_source = 'profile_visible_douyin_id'
+            evidence_urls = []
+        else:
+            actual_id = ''
+            id_source = ''
+
+        if actual_name and (not normalized_id or actual_id):
+            break
+        if len(head) > 1500 and not normalized_id:
             break
         time.sleep(1)
+
     shown = ' / '.join(line.strip() for line in head.split('\n') if line.strip())[:300]
-    _dump_page(profile, 'identity_mismatch', cid)
-    detail = f'，读取异常={read_error}' if read_error else ''
-    raise ProfileIdentityMismatch(
-        f'搜索到的是「{shown}」，不是目标达人「{name}」（可能是仿名/小号）{detail}。'
-        + ('' if douyin_id else '建议提供抖音号精准匹配。'))
+    if not actual_name:
+        _dump_page(profile, 'identity_mismatch', cid)
+        detail = f'，读取异常={read_error}' if read_error else ''
+        raise ProfileIdentityMismatch(
+            f'搜索到的是「{shown}」，主页昵称无法核验（目标「{name}」）{detail}。'
+            + ('' if douyin_id else '建议提供抖音号精准匹配。'))
+    if normalized_id and not actual_id:
+        _dump_page(profile, 'identity_unverified', cid)
+        raise ProfileIdentityMismatch(
+            f'主页身份未核验：「{actual_name}」的平台 aweme_id/account_douyin/可见抖音号均未读到，'
+            '禁止用 URL、搜索卡片或请求回填冒充主页身份。')
+    if normalized_id and _normalize_result_name(actual_id) != normalized_id:
+        _dump_page(profile, 'identity_mismatch', cid)
+        raise ProfileIdentityMismatch(
+            f'主页身份不一致：目标抖音号={douyin_id}，主页「{actual_name}」抖音号={actual_id}，'
+            f'来源={id_source}，不是目标达人。')
+
+    independent_name = normalized_name and normalized_name != normalized_id
+    if not normalized_id and independent_name and \
+            _normalize_result_name(actual_name) != normalized_name:
+        raise ProfileIdentityMismatch(
+            f'主页昵称不一致：目标={name}，实际={actual_name}，可能是仿名/小号。')
+    status = ('renamed' if independent_name
+              and _normalize_result_name(actual_name) != normalized_name else 'matched')
+    result = {
+        'status': status,
+        'requested_name': name,
+        'requested_douyin_id': douyin_id,
+        'actual_name': actual_name,
+        'actual_douyin_id': actual_id,
+        'id_source': id_source or 'profile_visible_nickname',
+        'evidence_urls': evidence_urls,
+    }
+    log(f'  [Collect] 身份核验通过({status}): {actual_name} / {actual_id or "未提供抖音号"} '
+        f'来源={result["id_source"]}')
+    return result
+
+
+def _verify_opened_profile(profile, name, picked_name, douyin_id, cid):
+    """主页初次 XHR 可能早于监听器；重载一次只为取得可审计的身份真源。"""
+    identity_xhr = []
+    _attach_sniffer(profile, identity_xhr)
+    try:
+        profile.reload(timeout=60000, wait_until='domcontentloaded')
+    except Exception as exc:
+        log(f'  [Collect] 主页身份重载异常（继续读现有证据）: {str(exc)[:120]}')
+    _human_sleep(2, 3)
+    return _verify_profile_identity(
+        profile, name, picked_name, douyin_id, cid, xhr_bucket=identity_xhr)
 
 
 def self_pages(page):
@@ -2210,7 +2362,7 @@ def teardown_pipeline(job_id, talent_id, name, douyin_id, top_n=3):
         page = _switch_to(BROWSER, DAREN_BROWSER)
         _media_sniffer_on(page.context)
         _vdb_update('video_jobs', job_id, stage='打开达人主页')
-        profile, profile_name = _search_and_open(page, name, douyin_id, job_id)
+        profile, profile_name, profile_identity = _search_and_open(page, name, douyin_id, job_id)
         _human_sleep(3, 5)
         _check_login_state(profile)
         talent_name = profile_name or name
@@ -2416,7 +2568,7 @@ def collect_pipeline(collect_id, name, douyin_id):
         tabs_dom = {}
         all_xhr = []
 
-        profile, profile_name = _search_and_open(page, name, douyin_id, collect_id)
+        profile, profile_name, profile_identity = _search_and_open(page, name, douyin_id, collect_id)
         _human_sleep(3, 5)
         _check_login_state(profile)
         _assert_collect_page_safe(profile)
@@ -2595,7 +2747,9 @@ def collect_pipeline(collect_id, name, douyin_id):
             'details': details,
             'shots': job_shots,
             'profile_url': profile.url,
-            'profile_name': profile_name,
+            'profile_name': profile_identity.get('actual_name') or profile_name,
+            'profile_douyin_id': profile_identity.get('actual_douyin_id') or '',
+            'profile_identity': profile_identity,
         }
 
 
@@ -3536,6 +3690,38 @@ def _browser_loop():
                     if ftag:
                         STATE.setdefault('daren_fetch_tags', {})[ftag] = rec
                 log(f'[Control] 达人端 fetch 失败: {e}')
+            continue
+        if row.get('_identity_check'):
+            # 只读身份核对：搜索→主页→平台身份响应；不逐 tab、不 LLM、不写达人库。
+            check_id = str(row.get('douyin_id') or '').strip()
+            check_name = str(row.get('name') or '').strip()
+            out = {'ok': False, 'status': 'running', 'requested_name': check_name,
+                   'requested_douyin_id': check_id, 'business_writes': 0,
+                   'llm_calls': 0, 'detail_tabs_visited': 0}
+            with _job_lock:
+                STATE.setdefault('identity_checks', {})[check_id] = out
+            try:
+                page = _switch_to(BROWSER, DAREN_BROWSER)
+                profile, picked_name, identity = _search_and_open(
+                    page, check_name, check_id, f'identity_{check_id}')
+                out = {**out, 'ok': True, 'status': identity.get('status'),
+                       'picked_name': picked_name, 'profile_url': profile.url,
+                       'actual_name': identity.get('actual_name'),
+                       'actual_douyin_id': identity.get('actual_douyin_id'),
+                       'id_source': identity.get('id_source'),
+                       'evidence_urls': identity.get('evidence_urls') or []}
+                try:
+                    out['profile_head'] = profile.evaluate(
+                        "() => (document.body.innerText || '').slice(0, 1800)")
+                except Exception:
+                    out['profile_head'] = ''
+            except Exception as exc:
+                out = {**out, 'status': 'unverified', 'error': f'{type(exc).__name__}: {exc}'}
+            with _job_lock:
+                STATE.setdefault('identity_checks', {})[check_id] = out
+            log(f'[IdentityCheck] {check_id} ok={out["ok"]} '
+                f'actual={out.get("actual_name")!r}/{out.get("actual_douyin_id")!r} '
+                f'error={out.get("error")!r}')
             continue
         if row.get('_probe_daren'):
             try:
@@ -5720,19 +5906,48 @@ def _normalize_collect_identity_name(value):
     return ''.join(unicodedata.normalize('NFKC', str(value or '')).split()).casefold()
 
 
-def _assert_collect_identity(target_name, actual_page_name):
-    """归档顶层 douyin_id 来自请求参数，不能证明页面身份；只信提取到的页面昵称。"""
+def _assert_collect_identity(target_name, actual_page_name,
+                             target_douyin_id='', profile_identity=None):
+    """写库前最终身份闸：有抖音号必须核验主页真源，同号不同名才按改名放行。"""
     expected = _normalize_collect_identity_name(target_name)
     actual = _normalize_collect_identity_name(actual_page_name)
+    expected_id = _normalize_collect_identity_name(target_douyin_id)
+    if expected_id:
+        identity = profile_identity or {}
+        actual_id = _normalize_collect_identity_name(identity.get('actual_douyin_id'))
+        source = str(identity.get('id_source') or '')
+        source_ok = source in (
+            'profile_xhr_aweme_id', 'profile_xhr_account_douyin',
+            'profile_visible_douyin_id')
+        identity_name = _normalize_collect_identity_name(identity.get('actual_name'))
+        if not source_ok or not actual_id or actual_id != expected_id:
+            raise CollectIdentityMismatch(
+                f'主页抖音号未核验或不一致，已禁止写入: 目标号={target_douyin_id!r}，'
+                f'主页号={identity.get("actual_douyin_id")!r}，来源={source!r}')
+        if not actual or not identity_name or identity_name != actual:
+            raise CollectIdentityMismatch(
+                f'主页昵称证据与待写入昵称不一致，已禁止写入: 主页={identity.get("actual_name")!r}，'
+                f'待写入={actual_page_name!r}')
+        status = identity.get('status')
+        if status == 'renamed':
+            log(f'  [Collect] 已核验同号改名: {target_name!r} → {actual_page_name!r} ({target_douyin_id})')
+            return
+        if status != 'matched' or expected != actual:
+            raise CollectIdentityMismatch(
+                f'身份状态与昵称变化不符，已禁止写入: 目标={target_name!r}，'
+                f'实际页面={actual_page_name!r}，状态={status!r}')
+        return
     if not expected or not actual or expected != actual:
         raise CollectIdentityMismatch(
             f'页面身份不一致，已禁止写入: 目标={target_name!r}，实际页面={actual_page_name!r}')
 
 
-def _collect_put_body(fields, only_empty=False, suspect_cache=False):
-    """默认采集保持覆盖留版本；显式只补空单不得携带任何覆盖/刷新通道。"""
+def _collect_put_body(fields, only_empty=False, suspect_cache=False, verified_rename=False):
+    """默认覆盖留版本；只补空仅对“已核验同号改名”额外放行 name。"""
     if only_empty:
         body = {**fields, '__preserve_raw_existing': True}
+        if verified_rename:
+            body['__rename_verified'] = True
     else:
         body = {**fields, '__overwrite_mode': 'collect',
                 '__refresh_fields': list(COLLECT_REFRESH_FIELDS)}
@@ -5768,14 +5983,16 @@ def _run_collect_impl(row):
 
         _job_set(cid, stage='AI 结构化提取')
         fields = extract_fields(name, douyin_id, material['tabs_dom'], material['xhr_dump'])
-        fields['name'] = fields.get('name') or name
+        profile_identity = material.get('profile_identity') or {}
+        fields['name'] = profile_identity.get('actual_name') or fields.get('name') or name
         _resolved = _resolve_talent_name(fields.get('name'), name,
                                          material.get('profile_name') or '')
         if _resolved != fields.get('name'):
             fields['name'] = _resolved
             log(f'[Job] {cid} 名字回填为首页昵称: {_resolved}')
-        if douyin_id and not fields.get('douyin_id'):
-            fields['douyin_id'] = douyin_id
+        # 抖音号只取已核验主页证据；请求参数保留在任务/归档顶层，不回填冒充页面字段。
+        if profile_identity.get('actual_douyin_id'):
+            fields['douyin_id'] = profile_identity['actual_douyin_id']
         fields['platform'] = '抖音'
 
         # ── 视觉补齐：glm-4v-plus 直接读 tab 截图，覆盖 DOM 提取缺失/不准的字段 ──
@@ -5850,9 +6067,11 @@ def _run_collect_impl(row):
             fields['ai_analysis'] = analysis_text
             log(f'[Job] {cid} 评估结论: {verdict}')
 
-        # ── 写库前身份闸：只补空任务必须严格命中目标，串号时连 POST 也不允许 ──
-        if _collect_only_empty(row):
-            _assert_collect_identity(name, fields.get('name'))
+        # ── 写库前身份闸：只补空任务必须核验目标；同号改名可过，异号连 POST 也不允许 ──
+        only_empty = _collect_only_empty(row)
+        verified_rename = profile_identity.get('status') == 'renamed'
+        if only_empty:
+            _assert_collect_identity(name, fields.get('name'), douyin_id, profile_identity)
             log(f'[Job] {cid} 页面身份核验通过: {fields.get("name")}')
 
         # ── 写库：POST 优先（服务端去重），重名/已存在则 PUT 更新（管理员身份，可更新主库）──
@@ -5866,9 +6085,10 @@ def _run_collect_impl(row):
         if res.get('duplicate') and res.get('can_update') and talent_id:
             log(f'[Job] {cid} 达人已存在 {talent_id}，以管理员身份执行更新')
             try:
-                only_empty = _collect_only_empty(row)
-                _put_body = _collect_put_body(fields, only_empty, suspect_cache)
-                log(f'[Job] {cid} 写库模式: {"只补空＋粉丝±20%漂移" if only_empty else "覆盖留版本"}')
+                _put_body = _collect_put_body(
+                    fields, only_empty, suspect_cache,
+                    verified_rename=only_empty and verified_rename)
+                log(f'[Job] {cid} 写库模式: {"只补空＋同号改名留历史" if only_empty and verified_rename else ("只补空＋粉丝±20%漂移" if only_empty else "覆盖留版本")}')
                 put_res = api('PUT', f'/api/talents/{talent_id}', _put_body,
                               timeout=60, admin=True)
                 _write_review = put_res.get('needs_manual_review')
@@ -5985,6 +6205,14 @@ class ControlHandler(BaseHTTPRequestHandler):
                 'jobs': jobs,
             })
             return
+        if self._path == '/identity-check':
+            from urllib.parse import parse_qs
+            check_id = (parse_qs(self._qs).get('douyin_id') or [''])[0]
+            with _job_lock:
+                out = dict((STATE.get('identity_checks') or {}).get(check_id) or {})
+            self._json(200, out or {'ok': False, 'status': 'not_found',
+                                    'requested_douyin_id': check_id})
+            return
         if self._path.startswith('/daren-net'):
             # 常驻流量日志（人工手动操作也能抓到接口）
             qs = self._qs
@@ -6080,6 +6308,16 @@ class ControlHandler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(length))
             except Exception:
                 pass
+        if self.path == '/identity-check':
+            check_id = str(body.get('douyin_id') or '').strip()
+            check_name = str(body.get('name') or '').strip()
+            if not check_id:
+                self._json(400, {'ok': False, 'error': 'missing douyin_id'})
+                return
+            JOB_Q.put({'_identity_check': True, 'douyin_id': check_id, 'name': check_name})
+            self._json(200, {'ok': True, 'msg': '只读身份核对已入队，不进入采集队列',
+                             'douyin_id': check_id})
+            return
         if self.path == '/open':
             # 浏览器操作统一进工作线程，避免跨线程 greenlet 错误
             JOB_Q.put({'_open_browser': True})

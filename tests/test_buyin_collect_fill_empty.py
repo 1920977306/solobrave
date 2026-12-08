@@ -86,3 +86,56 @@ def test_fill_empty_mismatch_stops_before_post_or_put(monkeypatch):
     assert calls
     assert all(path != '/api/talents' and not path.startswith('/api/talents/')
                for _method, path in calls)
+
+
+def verified_identity(status='renamed', actual_id='dapeishi_w', actual_name='DAP女鞋姐妹团'):
+    return {
+        'status': status, 'actual_name': actual_name,
+        'actual_douyin_id': actual_id, 'id_source': 'profile_xhr_aweme_id',
+    }
+
+
+def test_fill_empty_same_verified_id_allows_rename():
+    assert bw._assert_collect_identity(
+        '搭配师W', 'DAP女鞋姐妹团', 'dapeishi_w', verified_identity()) is None
+
+
+def test_fill_empty_homepage_account_douyin_allows_rename():
+    identity = verified_identity()
+    identity['id_source'] = 'profile_xhr_account_douyin'
+    assert bw._assert_collect_identity(
+        '搭配师W', 'DAP女鞋姐妹团', 'dapeishi_w', identity) is None
+
+
+def test_fill_empty_different_verified_id_rejects_even_if_search_id_matched():
+    with pytest.raises(bw.CollectIdentityMismatch, match='主页抖音号未核验或不一致'):
+        bw._assert_collect_identity(
+            '搭配师W', 'DAP女鞋姐妹团', 'dapeishi_w',
+            verified_identity(actual_id='another_account'))
+
+
+def test_fill_empty_request_id_without_profile_evidence_rejects():
+    with pytest.raises(bw.CollectIdentityMismatch, match='已禁止写入'):
+        bw._assert_collect_identity('搭配师W', '搭配师W', 'dapeishi_w', None)
+
+
+def test_fill_empty_search_card_source_cannot_authorize_rename():
+    identity = verified_identity()
+    identity['id_source'] = 'search_card'
+    with pytest.raises(bw.CollectIdentityMismatch, match='已禁止写入'):
+        bw._assert_collect_identity('搭配师W', 'DAP女鞋姐妹团', 'dapeishi_w', identity)
+
+
+def test_fill_empty_rename_body_has_only_narrow_rename_channel():
+    body = bw._collect_put_body(
+        {'name': 'DAP女鞋姐妹团', 'douyin_id': 'dapeishi_w', 'category': '鞋靴箱包'},
+        True, False, verified_rename=True)
+    assert body['__rename_verified'] is True
+    assert body['__preserve_raw_existing'] is True
+    assert '__overwrite_mode' not in body
+    assert '__refresh_fields' not in body
+
+
+def test_fill_empty_non_rename_body_has_no_rename_channel():
+    body = bw._collect_put_body({'category': '鞋靴箱包'}, True, False, verified_rename=False)
+    assert '__rename_verified' not in body
