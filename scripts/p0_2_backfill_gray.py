@@ -120,21 +120,45 @@ def same_value(field, db_value, collected):
     return str(db_value or '').strip() == str(collected or '').strip()
 
 
+def followers_drift_ratio(old_value, new_value):
+    old = verdict._followers_number(old_value)
+    new = verdict._followers_number(new_value)
+    if old <= 0 or new <= 0:
+        return None
+    return abs(new - old) / old
+
+
 def verify_result(target, before, started_ms, collect_id):
     after, marks = snapshot(target['id'])
+    collected, archive = archive_fields(collect_id)
     overwritten = []
+    drift_updated = []
     for field, old in before.items():
-        if field == 'updated_at' or is_empty_value(old):
+        if field == 'updated_at' or is_empty_value(old) or after.get(field) == old:
             continue
-        if after.get(field) != old:
-            overwritten.append({'field': field, 'old': old, 'new': after.get(field)})
+        if field == 'followers':
+            ratio = followers_drift_ratio(old, after.get(field))
+            if (ratio is not None and ratio <= 0.20
+                    and same_value(field, after.get(field), collected.get(field))):
+                drift_updated.append(field)
+                continue
+        overwritten.append({'field': field, 'old': old, 'new': after.get(field)})
     if overwritten:
         return False, f'发现旧值覆盖，已停止: {overwritten}', after, marks
+
+    old_followers = before.get('followers')
+    collected_followers = collected.get('followers')
+    followers_ratio = followers_drift_ratio(old_followers, collected_followers)
+    if (not is_empty_value(old_followers) and followers_ratio is not None
+            and followers_ratio > 0.20
+            and same_value('followers', old_followers, after.get('followers'))):
+        return False, ('needs_manual_review：粉丝漂移超过±20%，旧值已保留；'
+                       f'旧值={old_followers!r}，采集值={collected_followers!r}，'
+                       f'漂移={followers_ratio:.1%}'), after, marks
 
     kind = target['contact_verdict']['gray_kind']
     required = {'only_category': ['category'], 'only_followers': ['followers'],
                 'multiple': ['category', 'followers']}[kind]
-    collected, archive = archive_fields(collect_id)
     same_verified = []
     for field in required:
         new = after.get(field)
@@ -144,8 +168,7 @@ def verify_result(target, before, started_ms, collect_id):
         if mark.get('tier') == '实测' and int(mark.get('at') or 0) >= started_ms:
             continue
         old = before.get(field)
-        # 旧值非空时 worker 的只补空 merge 不会改变值；只有本次采到完全相同值才允许
-        # 将 P0-1 标记从待核/过期改成实测。不同值保留旧值并明确失败。
+        # 非空旧值只有两种合法结果：同值核验，或 followers ±20% 内由服务端更新并留标。
         if not is_empty_value(old) and same_value(field, new, collected.get(field)):
             same_verified.append(field)
             continue
@@ -161,8 +184,14 @@ def verify_result(target, before, started_ms, collect_id):
         finally:
             conn.close()
         after, marks = snapshot(target['id'])
-    return True, ('成功；同值核验标记: ' + ','.join(same_verified)
-                  if same_verified else '成功；新值只补空入库'), after, marks
+    notes = []
+    if same_verified:
+        notes.append('同值核验标记: ' + ','.join(same_verified))
+    if drift_updated:
+        notes.append('粉丝±20%内漂移更新并留历史')
+    if not notes:
+        notes.append('新值只补空入库')
+    return True, '成功；' + '；'.join(notes), after, marks
 
 
 def run_one(target):

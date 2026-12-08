@@ -182,7 +182,8 @@ curl -s -X POST "http://127.0.0.1:8092/admin/api/plan-scan?token=$TOKEN" \
 | `daren_bot/ops_alert.py`（新）| A 边 | 2026-10-25 18:00 | ✅ 18:10 已交 | 运营告警出口（多通道降级）|
 | `daren_bot/login_watcher.py`（新）| A 边 | 2026-10-25 18:00 | ✅ 18:10 已交 | 登录态巡检线程 |
 | `daren_bot/worker.py` | A 边 | 2026-10-25 17:40 | ✅ 18:10 已交 | 只改 `_fail` 展示层 |
-| `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / 补采相关测试 | A 边 | 2026-12-07 22:24 | ⏳ 本轮交 | 灰层补采只补空：固定计划 ID、防整行 UPDATE 隐性归一化、生产旧值恢复与试点验收 |
+| `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / 补采相关测试 | A 边 | 2026-12-07 22:24 | ✅ 已交（a301bb4） | 灰层补采只补空：固定计划 ID、防整行 UPDATE 隐性归一化、生产旧值恢复与试点验收 |
+| `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / `scripts/p0_2_replay_identity.py` / 相关测试 | A 边 | 2026-12-08 本轮 | ✅ 本轮已交（本提交） | 串号定位与粉丝漂移：取消首行盲选、搜索列表就绪等待、精确选行、点击后目标昵称校验及最多 2 次重试；粉丝 ±20% 内更新留历史、超幅字段级转人工；四归档仅离线回放，零新采集。归档无点击前搜索 DOM，目标排位/当时加载状态不可判定；四份请求抖音号均等于最终错误页抖音号，需人工核对是否错号或改名。聚焦 162 passed；全仓 2226 passed / 15 skipped / 5 failed，5 项在基点 a301bb4 隔离复跑同样失败，属既有红灯 |
 | `daren_bot/executors.py` | A 边 | 2026-10-25 17:40 | ✅ 18:10 已交 | `NeedLogin` 异常 + 不回退 + 通道探活 |
 | `daren_bot/handler.py` | A 边 | 2026-10-25 18:05 | ✅ 18:10 已交 | 只在 `_route_product` 加前置预检 |
 | `daren_bot/config.py` / `main.py` / `admin.py` | A 边 | 2026-10-25 18:05 | ✅ 18:10 已交 | 告警配置 / 启动巡检 / 后台告警区 |

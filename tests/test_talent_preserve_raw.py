@@ -123,3 +123,57 @@ def test_preserve_and_overwrite_are_mutually_exclusive(talent_db, monkeypatch):
     assert status == 400
     assert '只能用于只补空模式' in payload['error']
     assert read_row(talent_db) == {'cooperation_status': '不合作', 'followers': 0}
+
+
+def set_followers(path, value):
+    conn = sqlite3.connect(path)
+    conn.execute('UPDATE talents SET followers = ? WHERE id = ?', (value, 'tal_preserve'))
+    conn.commit()
+    conn.close()
+
+
+def history(path):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    rows = [dict(row) for row in conn.execute(
+        "SELECT field, old_value, new_value, source FROM talent_field_history WHERE talent_id = 'tal_preserve'")]
+    conn.close()
+    return rows
+
+
+@pytest.mark.parametrize('old,new', [(3047, 3035), (4135, 4215)])
+def test_followers_within_twenty_percent_updates_with_history(talent_db, monkeypatch, old, new):
+    install_auth(monkeypatch, is_admin=True)
+    set_followers(talent_db, old)
+    status, payload = run_put({'followers': new, '__preserve_raw_existing': True})
+    assert status == 200
+    assert read_row(talent_db)['followers'] == new
+    assert 'needs_manual_review' not in payload
+    rows = history(talent_db)
+    assert len(rows) == 1
+    assert rows[0]['field'] == 'followers'
+    assert rows[0]['old_value'] == str(old)
+    assert rows[0]['new_value'] == str(new)
+
+
+def test_followers_large_drift_keeps_old_and_requests_manual_review(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_followers(talent_db, 4421)
+    status, payload = run_put({
+        'followers': 11320, 'category': '服饰内衣', '__preserve_raw_existing': True,
+    })
+    assert status == 200
+    assert read_row(talent_db)['followers'] == 4421
+    assert payload['needs_manual_review']['field'] == 'followers'
+    assert payload['needs_manual_review']['action'] == 'manual_review'
+    assert history(talent_db) == []
+    # 字段级拦截：粉丝待核不妨碍其他空字段补齐。
+    assert payload['category'] == '服饰内衣'
+
+
+def test_followers_exact_twenty_percent_boundary_is_allowed(talent_db, monkeypatch):
+    install_auth(monkeypatch, is_admin=True)
+    set_followers(talent_db, 1000)
+    status, _ = run_put({'followers': 1200, '__preserve_raw_existing': True})
+    assert status == 200
+    assert read_row(talent_db)['followers'] == 1200

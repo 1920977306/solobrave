@@ -23936,12 +23936,29 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 body, _suspect = _guard_suspect_refresh(body, existing)
                 if _suspect:
                     logger.info(f'  [PUT-TALENT] {talent_id} 疑似坏采集：AI 派生文本刷新已拦截（原始留档照常落库）')
+            # 只补空模式唯一字段级覆盖例外：粉丝在身份已核验后允许 ±20% 自然漂移。
+            # 比例必须由服务端根据 DB 旧值重算；超幅只拦 followers，其他空字段仍可补。
+            _followers_drift = None
+            _followers_review = None
+            if _preserve_raw and 'followers' in body:
+                _followers_drift = _followers_drift_decision(
+                    _before.get('followers'), body.get('followers'))
+                if _followers_drift['action'] == 'manual_review':
+                    body.pop('followers')
+                    _followers_review = {
+                        'field': 'followers', 'reason': '粉丝漂移超过±20%，旧值已保留，需人工核对',
+                        **_followers_drift,
+                    }
+                    logger.warning(f'  [PUT-TALENT] {talent_id} {_followers_review["reason"]}: '
+                                   f'{_followers_review["old"]} -> {_followers_review["new"]}')
             # ★ fix/talent-full-sync: PUT merge 默认只补空值严禁覆盖 (老大硬约束)；
-            #   例外①采集覆盖模式 __overwrite_mode='collect'；例外②__force_refresh（admin）。
-            #   ⚠️ 2026-12-06 加固：suspect 时覆盖模式自动降级回只补空——兜底值(如性别和99)
-            #   绝不能在覆盖模式下冲掉老真值（留档仍经 __refresh_fields 正常落库）。
+            #   例外①采集覆盖模式 __overwrite_mode='collect'；例外②__force_refresh（admin）；
+            #   例外③只补空通道的粉丝 ±20% 漂移（仅 admin、仅 followers、旧值留历史）。
+            #   ⚠️ suspect 时覆盖模式自动降级回只补空——兜底值绝不能冲掉老真值。
             existing = _merge_talent_only_empty(
                 existing, body, overwrite=bool((_force or _overwrite) and not _suspect))
+            if _followers_drift and _followers_drift['action'] == 'update':
+                existing['followers'] = body['followers']
             existing['id'] = talent_id
             existing['updated_at'] = int(time.time() * 1000)
             row = _dict_to_talent_row(existing)
@@ -23988,7 +24005,10 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             row_out = conn.execute('SELECT * FROM talents WHERE id = ?', (talent_id,)).fetchone()
         finally:
             conn.close()
-        self._send_json(200, _talent_row_to_dict(row_out))
+        payload = _talent_row_to_dict(row_out)
+        if _followers_review:
+            payload['needs_manual_review'] = _followers_review
+        self._send_json(200, payload)
 
     def _handle_delete_talent(self, talent_id):
         """DELETE /api/talents/:id — 软删除 (status='archived', deals/tasks 外键不悬空; 改硬删→软删)"""
@@ -29534,6 +29554,28 @@ def _guard_suspect_refresh(body, existing):
     #   原始留档 ocr_raw_fields/top_products 与核验真名 name 照常落库。
     body['__refresh_fields'] = [k for k in refresh if k not in _SUSPECT_STRIP_FIELDS]
     return body, True
+
+
+def _followers_drift_decision(old_value, new_value):
+    """只补空采集的粉丝字段级例外：±20% 内更新，超出则保留旧值转人工。"""
+    try:
+        old = float(old_value or 0)
+        new = float(new_value or 0)
+    except (TypeError, ValueError):
+        return {'action': 'keep_old', 'old': old_value, 'new': new_value, 'ratio': None}
+    if new <= 0:
+        return {'action': 'keep_old', 'old': old_value, 'new': new_value, 'ratio': None}
+    if old <= 0:
+        return {'action': 'fill_empty', 'old': old_value, 'new': new_value, 'ratio': None}
+    ratio = abs(new - old) / old
+    result = {'old': old_value, 'new': new_value, 'ratio': ratio}
+    if new == old:
+        result['action'] = 'unchanged'
+    elif ratio <= 0.20:
+        result['action'] = 'update'
+    else:
+        result['action'] = 'manual_review'
+    return result
 
 
 def _merge_talent_only_empty(existing, body, overwrite=False):

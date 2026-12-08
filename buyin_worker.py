@@ -1162,10 +1162,30 @@ def _dump_page(page, tag, cid):
         log(f'  [Debug] 现场留存失败: {e}')
 
 
+class SearchNoMatch(RuntimeError):
+    """搜索无结果或没有精确匹配行：直接失败，绝不盲点或重试。"""
+
+
+class ProfileIdentityMismatch(RuntimeError):
+    """点击后的主页身份与目标不一致：只允许这一类失败重试，最多两次。"""
+
+
 def _search_and_open(page, name, douyin_id, cid):
+    """定位目标达人；无匹配不重试，点击后身份不一致最多再试 2 次。"""
+    for attempt in range(3):
+        try:
+            return _search_and_open_once(page, name, douyin_id, cid)
+        except ProfileIdentityMismatch as exc:
+            log(f'  [Collect] 主页身份不一致（第 {attempt + 1}/3 次）: {exc}')
+            if attempt == 2:
+                raise
+            _human_sleep(1.0, 2.0)
+    raise AssertionError('unreachable')
+
+
+def _search_and_open_once(page, name, douyin_id, cid):
     """在达人广场搜索并点开目标达人主页，返回 (profile_page, picked_name)。
-    ★ 老大实测口径：抖音号搜索的首行永远是正确达人，名字搜索首行可能不对——
-    所以有抖音号时一律用抖音号做搜索词、直选平台首行（身份核验兜底）。"""
+    抖音号优先，但搜索结果的抖音号或昵称也必须精确匹配，禁止盲选首行。"""
     id_driven = bool(douyin_id)
     search_term = douyin_id if id_driven else name
     page.goto(BUYIN_SQUARE, timeout=60000)
@@ -1218,6 +1238,22 @@ def _search_and_open(page, name, douyin_id, cid):
         pass
     _human_sleep(2.5, 4)
     _assert_collect_page_safe(page)
+    # 不能再以固定 sleep 冒充“列表已加载”：等到结果卡片或明确空态出现才选行。
+    try:
+        page.wait_for_function(
+            """() => {
+                const cards = document.querySelectorAll(
+                    '[class*="list-table-info-right-name"],' +
+                    '[class*="info-card-title-content"] > span,' +
+                    'span[class^="index-module__title"]');
+                if (Array.from(cards).some(el => (el.innerText || '').trim())) return true;
+                return (document.body.innerText || '').split('\\n').some(line =>
+                    /^(暂无相关达人|没有找到相关达人|搜索结果为空)$/.test(line.trim()));
+            }""", timeout=15000)
+    except Exception as exc:
+        _dump_page(page, 'search_list_not_ready', cid)
+        raise SearchNoMatch(
+            f'搜索列表未加载完成或没有结果，昵称可能有误或号已注销: {name}') from exc
 
     picked, picked_name = _pick_result_row(page, name, douyin_id, cid, id_driven=id_driven)
 
@@ -1280,19 +1316,38 @@ def _parse_fans(text):
     return 0
 
 
-def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
-    """从搜索结果列表里选行。
+def _normalize_result_name(value):
+    import unicodedata
+    return ''.join(unicodedata.normalize('NFKC', str(value or '')).split()).casefold()
 
-    id_driven=True（搜索词是抖音号）：直选平台首行——老大实测抖音号搜索首行
-    永远是正确达人。
-    id_driven=False（昵称搜索）：严格按平台排序（DOM 顺序）从上到下，取第一个
-    可接受的行——昵称精确等于目标名，或「前两字相同的近似名 + 粉丝≥1000 真账号
-    信号」（梦慈麻麻 8.95万 会排在精确等名的梦慈妈妈 203粉空号之前；
-    老于波子_ 251粉仿名小号会被粉丝门槛拦住）。兜底：第一个精确等名行。
-    返回 (row_locator, picked_name)。"""
+
+def _row_has_douyin_id(row_text, douyin_id):
+    """抖音号必须是行内完整 token，避免短号被别的账号长号包含。"""
+    if not douyin_id:
+        return False
+    return re.search(r'(?<![A-Za-z0-9_])' + re.escape(str(douyin_id)) +
+                     r'(?![A-Za-z0-9_])', str(row_text or '')) is not None
+
+
+def _select_result_row(rows, name, douyin_id):
+    """纯选择规则：抖音号优先；无抖音号文本时只允许昵称精确匹配置底。"""
+    expected = _normalize_result_name(name)
+    if douyin_id:
+        for index, row in enumerate(rows):
+            if _row_has_douyin_id(row.get('row_text'), douyin_id):
+                return index, row, '抖音号精确匹配'
+    for index, row in enumerate(rows):
+        if expected and _normalize_result_name(row.get('nick')) == expected:
+            return index, row, '昵称精确匹配'
+    raise SearchNoMatch(
+        f'搜索结果无精确匹配，昵称可能有误或号已注销: {name}'
+        + (f'（抖音号 {douyin_id}）' if douyin_id else ''))
+
+
+def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
+    """枚举并记录 DOM 顺序，再按精确身份选行；id_driven 不再拥有首行特权。"""
     # 平台 2026-10 改版：list-table-info-right-name 下线，
     # 新 DOM 为 auxo-dorami-info-card-title-content > span.index-module__title___<hash>。
-    # 多选择器兼容新旧版，命中即用。
     nick_sels = ['[class*="list-table-info-right-name"]',
                  '[class*="info-card-title-content"] > span',
                  'span[class^="index-module__title"]']
@@ -1306,8 +1361,7 @@ def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
                     txt = (nick.inner_text() or '').strip()
                     if not txt:
                         continue
-                    # 行容器：向上逐层找「含粉丝数据的整张卡片」。注意昵称自身 class 就含
-                    # list-table/info-card，会先把名字块当行；要一直爬到含「粉丝」文本的祖先。
+                    # 一直向上找含粉丝数据的整卡，避免把昵称块误当结果行。
                     row, row_text = None, ''
                     for level in range(1, 7):
                         cand = nick.locator(
@@ -1315,25 +1369,25 @@ def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
                             'or contains(@class,"info-card")][' + str(level) + ']')
                         if cand.count() == 0:
                             break
-                        t = (cand.inner_text() or '')
-                        if '粉丝' in t and len(t) < 2000:
-                            row, row_text = cand, t
+                        text = (cand.inner_text() or '')
+                        if '粉丝' in text and len(text) < 2000:
+                            row, row_text = cand, text
                             break
                     if row is None:
                         row = nick.locator('xpath=ancestor::*[self::div or self::a or self::li][position()<=4][1]')
                         row_text = (row.inner_text() if row.count() else '') or ''
                     rows.append({'row': row if row.count() else nick,
                                  'nick': txt, 'row_text': row_text,
-                                 'fans': _parse_fans(row_text)})
+                                 'fans': _parse_fans(row_text), 'dom_index': len(rows)})
                 except Exception:
                     continue
             if rows:
-                break  # 新版选择器命中即停，避免旧版空转
+                break
         except Exception:
             continue
 
     if not rows:
-        # 兜底：老的 text= 定位方式
+        # 老版 text= 兜底同样只负责枚举，不代表可以模糊选中。
         cands = page.locator(f'text={name}')
         for i in range(min(cands.count(), 30)):
             try:
@@ -1344,77 +1398,64 @@ def _pick_result_row(page, name, douyin_id, cid, id_driven=False):
                 row_text = (row.inner_text() if row.count() else el.inner_text()) or ''
                 rows.append({'row': row if row.count() else el,
                              'nick': (el.inner_text() or '').strip(),
-                             'row_text': row_text,
-                             'fans': _parse_fans(row_text)})
+                             'row_text': row_text, 'fans': _parse_fans(row_text),
+                             'dom_index': len(rows)})
             except Exception:
                 continue
 
     if not rows:
         _dump_page(page, 'search_no_result', cid)
-        raise RuntimeError(f'搜索结果中未找到达人「{name}」' + (f'（抖音号 {douyin_id}）' if douyin_id else ''))
+        raise SearchNoMatch(f'搜索 0 结果，昵称可能有误或号已注销: {name}'
+                            + (f'（抖音号 {douyin_id}）' if douyin_id else ''))
 
-    # ★ 老大实测口径：抖音号搜索的首行永远是正确达人（名字搜索才可能不准）。
-    # 抖音号驱动时直选平台首行，不再走近似匹配。
-    if id_driven:
-        r0 = rows[0]
-        log(f'  [Collect] 选行(抖音号搜索·平台首行直选): {r0["nick"]} 粉丝≈{r0["fans"]}')
-        return r0['row'], r0['nick']
-
-    # 有抖音号时优先行内含抖音号的
-    if douyin_id:
-        for r in rows:
-            if douyin_id in r['row_text']:
-                return r['row'], r['nick']
-
-    # 主策略：严格按平台排序（DOM 顺序）从上到下，取第一个可接受的行——
-    # 精确等名，或「近似名+真账号信号(粉丝≥1000)」。梦慈麻麻(8.95万)会因此排在
-    # 精确等名的梦慈妈妈(203粉LV0空号)之前，符合老大实测口径。
-    for r in rows:
-        if r['nick'] == name or (_name_close(r['nick'], name) and r['fans'] >= 1000):
-            log(f'  [Collect] 选行(按平台排序): {r["nick"]} 粉丝≈{r["fans"]}')
-            return r['row'], r['nick']
-    # 回退：有精确等名行就选第一个（哪怕粉丝低）
-    for r in rows:
-        if r['nick'] == name:
-            log(f'  [Collect] 选行(回退精确等名): {r["nick"]} 粉丝≈{r["fans"]}')
-            return r['row'], r['nick']
-
-    _dump_page(page, 'search_no_result', cid)
-    raise RuntimeError(
-        f'搜索结果中没有可信的「{name}」：' +
-        '；'.join(f'{r["nick"]}({r["fans"]}粉)' for r in rows[:6]) +
-        (f'（抖音号 {douyin_id}）' if douyin_id else '建议提供抖音号精准匹配。'))
+    candidates = [{'dom_index': r['dom_index'], 'nick': r['nick'],
+                   'douyin_id_matched': _row_has_douyin_id(r['row_text'], douyin_id),
+                   'fans': r['fans']} for r in rows]
+    log(f'  [Collect] 点击前候选(DOM顺序): {json.dumps(candidates, ensure_ascii=False)}')
+    try:
+        index, selected, reason = _select_result_row(rows, name, douyin_id)
+    except SearchNoMatch:
+        _dump_page(page, 'search_no_exact_match', cid)
+        raise
+    log(f'  [Collect] 选行({reason}): DOM第{index + 1}行 {selected["nick"]} '
+        f'粉丝≈{selected["fans"]}')
+    return selected['row'], selected['nick']
 
 
 def _verify_profile_identity(profile, name, picked_name, douyin_id, cid):
-    """打开的主页必须是目标达人本人：左侧昵称区前 80 行须出现目标名或选行时命中的昵称。
-    防止仿名账号（如「老于波子_」251粉）被当成目标达人入库。
-    主页内容异步渲染：先轮询等昵称真正出现（最多 20s），再核验。"""
-    # ok_names 只收「真昵称」：纯数字（只给抖音号时 name 就是数字串）不会出现在
-    # 主页文本里，放进去必误判
-    ok_names = {n for n in (name, picked_name) if n and not n.isdigit()}
+    """点击后必须出现目标昵称；选中行昵称不能替代目标，否则错误抖音号会带错人通过。"""
+    normalized_name = _normalize_result_name(name)
+    normalized_id = _normalize_result_name(douyin_id)
+    # 只有调用方根本没提供独立昵称（name 就是抖音号）时才退到选中行昵称。
+    ok_names = ({_normalize_result_name(picked_name)}
+                if not normalized_name or normalized_name == normalized_id
+                else {normalized_name})
     head = ''
+    read_error = None
     for _ in range(20):
         try:
             if profile.is_closed():
-                raise RuntimeError('浏览器页面已被关闭')
+                raise ProfileIdentityMismatch('浏览器页面已被关闭，无法核验达人身份')
             head = profile.evaluate(
                 "() => (document.body.innerText || '').slice(0, 4000)") or ''
-        except RuntimeError:
+            read_error = None
+        except ProfileIdentityMismatch:
             raise
-        except Exception:
+        except Exception as exc:
+            read_error = exc
+            head = ''
+        lines = [_normalize_result_name(line) for line in head.split('\n') if line.strip()]
+        if any(line in ok_names for line in lines[:80]):
+            log(f'  [Collect] 身份核验通过: {picked_name or name}')
             return
-        if any(l.strip() in ok_names for l in head.split('\n')) or len(head) > 1500:
+        if len(head) > 1500:
             break
         time.sleep(1)
-    lines = [l.strip() for l in head.split('\n') if l.strip()]
-    if any(l in ok_names for l in lines[:80]):
-        log(f'  [Collect] 身份核验通过: {picked_name or name}')
-        return
-    shown = ' / '.join(lines[:6])
+    shown = ' / '.join(line.strip() for line in head.split('\n') if line.strip())[:300]
     _dump_page(profile, 'identity_mismatch', cid)
-    raise RuntimeError(
-        f'搜索到的是「{shown}」，不是目标达人「{name}」（可能是仿名/小号）。'
+    detail = f'，读取异常={read_error}' if read_error else ''
+    raise ProfileIdentityMismatch(
+        f'搜索到的是「{shown}」，不是目标达人「{name}」（可能是仿名/小号）{detail}。'
         + ('' if douyin_id else '建议提供抖音号精准匹配。'))
 
 
@@ -5816,6 +5857,7 @@ def _run_collect_impl(row):
 
         # ── 写库：POST 优先（服务端去重），重名/已存在则 PUT 更新（管理员身份，可更新主库）──
         _job_set(cid, stage='写入达人库')
+        _write_review = None
         try:
             res = api('POST', '/api/talents', fields, timeout=60, admin=True)
         except urllib.error.HTTPError as e:
@@ -5826,10 +5868,14 @@ def _run_collect_impl(row):
             try:
                 only_empty = _collect_only_empty(row)
                 _put_body = _collect_put_body(fields, only_empty, suspect_cache)
-                log(f'[Job] {cid} 写库模式: {"只补空禁覆盖" if only_empty else "覆盖留版本"}')
-                api('PUT', f'/api/talents/{talent_id}', _put_body,
-                    timeout=60, admin=True)
-                log(f'[Job] {cid} 更新完成')
+                log(f'[Job] {cid} 写库模式: {"只补空＋粉丝±20%漂移" if only_empty else "覆盖留版本"}')
+                put_res = api('PUT', f'/api/talents/{talent_id}', _put_body,
+                              timeout=60, admin=True)
+                _write_review = put_res.get('needs_manual_review')
+                if _write_review:
+                    log(f'[Job] {cid} 字段转人工核对: {_write_review}')
+                else:
+                    log(f'[Job] {cid} 更新完成')
             except Exception as e:
                 log(f'[Job] {cid} PUT 更新失败（保留原数据）: {e}')
         elif not talent_id:
@@ -5841,7 +5887,8 @@ def _run_collect_impl(row):
             archive.write_text(json.dumps({
                 'collect_id': cid, 'name': name, 'douyin_id': douyin_id,
                 'talent_id': talent_id, 'collected_at': time.strftime('%Y-%m-%d %H:%M:%S'),
-                'fields': fields, 'material_summary': {
+                'fields': fields, 'needs_manual_review': _write_review,
+                'material_summary': {
                     'tabs': list(material['tabs_dom'].keys()),
                     'shots': material['shots'],
                 },
@@ -5852,7 +5899,8 @@ def _run_collect_impl(row):
         api('POST', f'/api/talent-collects/{cid}',
             {'status': 'done', 'talent_id': talent_id})
         _job_set(cid, status='done', talent_id=talent_id,
-                 stage='完成', shots=material['shots'])
+                 stage='完成（有字段待人工核对）' if _write_review else '完成',
+                 shots=material['shots'], needs_manual_review=_write_review)
         log(f'[Job] {cid} 完成 → {talent_id}')
 
     except NeedLogin as e:
