@@ -2489,7 +2489,11 @@ function sb2TalentsRowHtml(t, pageMaxGpm, pageMaxGmv){
   return '<tr data-tid="' + id + '"' + rowClassAttr + ' onclick="sb2TalentsToggleRow(\'' + id.replace(/'/g, "\\'") + '\')">'
     + '<td onclick="event.stopPropagation()"><input type="checkbox" class="sb2-talents-checkbox sb2-talents-row-check" data-tid="' + id + '" ' + checked + ' onchange="sb2TalentsToggleOne(\'' + id + '\', this.checked)"></td>'
     + '<td><div class="sb2-talents-talent"><div class="sb2-talents-avatar">' + avatarHtml + '</div>'
-    +   '<div><div class="sb2-talents-name">' + name + '</div>'
+    +   '<div><div class="sb2-talents-name">' + name
+    +   (t.stale_recommend_recollection
+        ? '<span title="核心数据为过期实读（两个月前采集），联系前建议重采一次" style="display:inline-block;margin-left:6px;padding:1px 6px;font-size:11px;font-weight:normal;line-height:1.5;color:#b45309;background:#fef3c7;border-radius:4px;vertical-align:middle;cursor:help;">建议联系前重采</span>'
+        : '')
+    +   '</div>'
     +   (handle ? '<div class="sb2-talents-handle">' + handle + '</div>' : '')
     + '</div></div></td>'
     + '<td class="sb2-talents-verdict-cell">' + sb2TalentsVerdictHtml(t.contact_verdict) + '</td>'

@@ -23264,6 +23264,48 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     "id ASC")
             rows = conn.execute(sql, params).fetchall()
             talents = [_talent_row_to_dict(r) for r in rows]
+            # ★ feat/a-class-freshness (老大 12-09 拍板): A 类（status=active）视图按数据新鲜度排序——
+            #   全实测排最前，过期实读沉底并标「建议联系前重采」；商务不看逐字段徽标，落差由排序消化。
+            #   口径: 核心三字段(粉丝/商品数/店铺数)按 field_marks 判档；不动库值，只附加排序键+旗标。
+            if status == 'active' and talents:
+                def _num_or_zero(v):
+                    try:
+                        return float(v)
+                    except (TypeError, ValueError):
+                        return 0.0
+                _ids = [t['id'] for t in talents if t.get('id')]
+                _marks_map = {}
+                if _ids:
+                    _ph = ','.join('?' * len(_ids))
+                    for _r in conn.execute(
+                            f'SELECT talent_id, field, tier FROM talent_field_marks WHERE talent_id IN ({_ph})',
+                            _ids).fetchall():
+                        _marks_map.setdefault(_r[0], {})[_r[1]] = _r[2]
+                for _t in talents:
+                    _mk = _marks_map.get(_t.get('id'), {})
+                    _prod_field = 'total_products' if _t.get('total_products') else 'product_count'
+                    _core = []
+                    for _f, _v in (('followers', _t.get('followers')),
+                                   (_prod_field, _t.get(_prod_field)),
+                                   ('total_shops', _t.get('total_shops'))):
+                        if _v is None or _v == '' or _v == 0:
+                            continue  # 空值不判档（CredEmpty 同口径）
+                        if _f in _mk:
+                            _core.append(_mk[_f])
+                    if not _core:
+                        _score = -1            # 无字段级标记，不掺和排序（沉到已标之后）
+                    elif all(x == '实测' for x in _core):
+                        _score = 2
+                    elif any(x == '估算' for x in _core):
+                        _score = 1
+                    else:
+                        _score = 0             # 全部过期实读
+                    _t['freshness_score'] = _score
+                    _t['stale_recommend_recollection'] = (_score == 0)
+                _rank = {2: 0, 1: 1, 0: 2}
+                talents.sort(key=lambda x: (
+                    _rank.get(x.get('freshness_score', -1), 3),
+                    -(_num_or_zero(x.get('followers')))))
             # P0-2：同一连接批量读字段来源；只附加结论，不改库值和既有返回字段。
             _talent_verdict.attach_list_verdicts(conn, talents)
         finally:
