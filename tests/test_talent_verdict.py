@@ -71,7 +71,7 @@ def test_rating_score_boundaries(rating, expected):
     assert result['score_parts']['rating'] == expected
 
 
-@pytest.mark.parametrize('shops,expected', [(10, 15), (5, 15), (4, 8), (1, 8), (0, 0), (None, 0)])
+@pytest.mark.parametrize('shops,expected', [(10, 15), (5, 15), (4, 8), (3, 8), (2, 0), (1, 0), (0, 0), (None, 0)])
 def test_shops_score_boundaries(shops, expected):
     result = tv.decide(base(total_shops=shops), real('total_shops'))
     assert result['score_parts']['shops'] == expected
@@ -140,7 +140,7 @@ def test_below_25_is_red_with_score_breakdown():
 
 
 def test_gray_only_category_has_exact_copy_and_one_gap():
-    talent = base(category='美妆', rating_score=0, total_shops=1)
+    talent = base(category='美妆', rating_score=0, total_shops=3)
     result = tv.decide(talent, real('category', 'followers', 'rating_score', 'total_shops'))
     assert result['score'] == 33
     assert result['gray_kind'] == 'only_category'

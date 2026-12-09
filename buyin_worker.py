@@ -32,6 +32,7 @@ import secrets
 import sqlite3
 import subprocess
 import threading
+import concurrent.futures
 import time
 import traceback
 import urllib.request
@@ -879,6 +880,20 @@ class ProductNotFound(Exception):
     """
 
 
+def _browser_proc_alive(profile_dir) -> bool:
+    """chromium 进程存在性检查（user-data-dir 精确匹配本 profile）。
+
+    返回 False 的三种情况：进程真灭 / pgrep 不可用 / 探测超时 ——
+    全部按「不可信即 False」处理，杜绝报喜不报忧。"""
+    try:
+        r = subprocess.run(
+            ['pgrep', '-f', f'user-data-dir={profile_dir}'],
+            capture_output=True, timeout=5)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 class Browser:
     """常驻 Playwright 浏览器（有头模式，登录态持久化）。"""
 
@@ -902,7 +917,23 @@ class Browser:
         self.kol_capture = {}
 
     def up(self):
-        return self.ctx is not None
+        """双条件判定（P1 状态位脱钩修复 2026-12-09，嘉鹅案 dc_a8b9c6340509）：
+          ① 进程存在性：user-data-dir 匹配的 chromium 进程在
+          ② 通道 round-trip：ctx.cookies() 真走一次 CDP 往返（进程半死也判 False）
+        任一不满足 ⇒ False。
+
+        旧实现只查 ctx 引用非 None —— playwright 对象在浏览器进程全灭后
+        引用照样存在，/health 恒报 browser_up=True（2026-12-09 18:5x 实测
+        chromium 全灭、状态位仍 True，监控失明，看门狗价值打折）。"""
+        if self.ctx is None:
+            return False
+        if not _browser_proc_alive(self.profile_dir):
+            return False
+        try:
+            self.ctx.cookies()
+            return True
+        except Exception:
+            return False
 
     def _attach_net(self):
         """在 context 级挂常驻 XHR/fetch 监听。
@@ -1061,7 +1092,9 @@ class Browser:
                 self.page.url, names, self.label, prefer_page=False)
             return True, logged
         except Exception:
-            return True, False
+            # P1 修复 2026-12-09：通道 round-trip 抛错 = 浏览器不可信，
+            # 不得再报 True（旧写法 return True, False 是状态位脱钩的第二病灶）
+            return False, False
 
     def identity(self):
         """身份探测（仅团长端语义；dq_bbcb24792baa）→ 'captain'|'daren'|'unknown'。
@@ -5962,7 +5995,101 @@ def _assert_collect_page_safe(page):
         raise SquareRiskBlocked('采集页出现验证码/滑块/风险提示，立即停止')
 
 
+# ── 采集看门狗（老大 2026-12-09 指令：先修管道再重跑）──
+# 僵死实测：2026-12-09 嘉鹅单 18:31 启动后 ≥18min 零输出，状态位三矛盾，无看门狗时整队空等。
+WATCHDOG_TIMEOUT = 300            # 单单硬超时（秒）：超时杀该单浏览器进程、标 failed、继续下一单
+WATCHDOG_MAX_CONSECUTIVE = 3      # 连续 3 单超时 → 停批报警，等人工复位
+WATCHDOG_SHOT_DIR = PROD_DIR / 'data' / 'buyin_browser' / 'archives'
+_watchdog_consecutive = 0
+_watchdog_stop_batch = False
+_WATCHDOG_LOCK = threading.Lock()
+_WATCHDOG_EXECUTOR = None         # 惰性单线程池：承载采集体，监督器守超时
+
+
+def _watchdog_executor():
+    global _WATCHDOG_EXECUTOR
+    if _WATCHDOG_EXECUTOR is None:
+        _WATCHDOG_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    return _WATCHDOG_EXECUTOR
+
+
+def _watchdog_screenshot(cid):
+    """超时瞬间尽力截图存档；浏览器无响应则返回空串。路径写进失败原因。"""
+    for browser in (DAREN_BROWSER, BROWSER):
+        page = getattr(browser, 'page', None)
+        if page is None:
+            continue
+        try:
+            WATCHDOG_SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            path = WATCHDOG_SHOT_DIR / f'watchdog-{cid}-{int(time.time())}.png'
+            page.screenshot(path=str(path), timeout=8000)
+            log(f'[Watchdog] {cid} 超时截图已存: {path}')
+            return str(path)
+        except Exception as e:
+            log(f'[Watchdog] {cid} 截图失败（{type(e).__name__}），尝试下一个浏览器实例')
+    return ''
+
+
+def _watchdog_kill_browser():
+    """杀掉本 worker 的 playwright chromium 实例——僵死的采集调用随即抛错退出，
+    既有 BrowserLoopPoisoned 自愈路径负责重建（复用既有机制，不新造轮子）。"""
+    import subprocess
+    try:
+        subprocess.run(['pkill', '-TERM', '-f', 'ms-playwright/chromium'],
+                       capture_output=True, timeout=15)
+        log('[Watchdog] 已 TERM 本机 playwright chromium（等僵死线程抛错自愈）')
+    except Exception as e:
+        log(f'[Watchdog] 杀浏览器进程失败: {e}')
+
+
+def _watchdog_reset():
+    global _watchdog_consecutive, _watchdog_stop_batch
+    with _WATCHDOG_LOCK:
+        _watchdog_consecutive = 0
+        _watchdog_stop_batch = False
+    log('[Watchdog] 停批已复位')
+
+
 def _run_collect_impl(row):
+    """看门狗监督器：采集体进单线程池执行，硬超时即杀浏览器进程、标 failed、放行下一单。"""
+    global _watchdog_consecutive, _watchdog_stop_batch
+    cid = row['id']
+    with _WATCHDOG_LOCK:
+        if _watchdog_stop_batch:
+            why = (f'watchdog 停批中：连续{WATCHDOG_MAX_CONSECUTIVE}单超时，'
+                   f'需 POST /watchdog-reset 人工复位')
+            log(f'[Watchdog] {cid} 停批拦截: {row.get("name")}')
+            _job_set(cid, status='failed', error=why)
+            try:
+                api('POST', f'/api/talent-collects/{cid}', {'status': 'failed', 'error': why[:400]})
+            except Exception as e:
+                log(f'[Watchdog] {cid} 停批拦截回写失败: {e}')
+            return
+    future = _watchdog_executor().submit(_collect_body, row)
+    try:
+        future.result(timeout=WATCHDOG_TIMEOUT)
+        with _WATCHDOG_LOCK:
+            _watchdog_consecutive = 0
+    except concurrent.futures.TimeoutError:
+        shot = _watchdog_screenshot(cid)
+        _watchdog_kill_browser()
+        with _WATCHDOG_LOCK:
+            _watchdog_consecutive += 1
+            consec = _watchdog_consecutive
+            if consec >= WATCHDOG_MAX_CONSECUTIVE:
+                _watchdog_stop_batch = True
+        reason = f'看门狗超时{WATCHDOG_TIMEOUT}s；超时瞬间截图: {shot or "（浏览器无响应，未截到）"}'
+        log(f'[Watchdog] {cid} {reason}（连续第 {consec} 单）')
+        _job_set(cid, status='failed', error=reason)
+        try:
+            api('POST', f'/api/talent-collects/{cid}', {'status': 'failed', 'error': reason[:400]})
+        except Exception as e:
+            log(f'[Watchdog] {cid} 超时 failed 回写失败: {e}')
+        if consec >= WATCHDOG_MAX_CONSECUTIVE:
+            log(f'[Watchdog] ★ 连续{consec}单超时——停批报警，不再承接新单，等待 /watchdog-reset')
+
+
+def _collect_body(row):
     cid = row['id']
     name, douyin_id = row['name'], row.get('douyin_id') or ''
     _job_set(cid, status='collecting', stage='启动浏览器', started=time.time())
@@ -5976,6 +6103,29 @@ def _run_collect_impl(row):
         # （僵尸任务：2026-10-18 同行重复认领 409，内存表卡 collecting 40+ 分钟）
         _job_set(cid, status='failed', error=f'认领失败: {e}')
         return
+
+    # ── 采集准入三闸（老大 2026-12-09 指令）：类目宽口径/粉丝线/90天更新 ──
+    # 仅「正面证据不满足」才拦截；字段缺失一律放行（采集的存在意义就是补缺口）。
+    try:
+        import collect_admission as _adm
+        _conn = sqlite3.connect(str(DB_PATH), timeout=10)
+        _row = _conn.execute(
+            "SELECT category, followers, name, updated_at FROM talents "
+            "WHERE douyin_id = ? OR name = ? LIMIT 1",
+            (douyin_id, name)).fetchone()
+        _conn.close()
+        if _row:
+            _ok, _reasons = _adm.gate(category=_row[0], followers=_row[1],
+                                      name=_row[2] or name,
+                                      updated_at_ms=_row[3],
+                                      now_ms=int(time.time() * 1000))
+            if not _ok:
+                _why = '；'.join(_reasons)
+                log(f'[Job] {cid} 准入闸拦截: {name} — {_why}')
+                _job_set(cid, status='failed', error=f'准入闸拦截: {_why}')
+                return
+    except Exception as _ge:
+        log(f'[Job] {cid} 准入闸异常（放行，不阻塞采集）: {_ge}')
 
     try:
         _job_set(cid, stage='浏览器采集（搜索→主页→逐tab）')
@@ -6339,6 +6489,10 @@ class ControlHandler(BaseHTTPRequestHandler):
             # 只读探测：当前 URL + cookie 名，不导航不点击（登录诊断用）
             JOB_Q.put({'_probe_daren': True})
             self._json(200, {'ok': True, 'msg': 'probe 已入队，结果见 GET /health 的 daren_probe'})
+            return
+        if self.path == '/watchdog-reset':
+            _watchdog_reset()
+            self._json(200, {'ok': True, 'msg': 'watchdog 停批已复位'})
             return
         if self.path == '/probe':
             # 团长端只读探测（镜像 /probe-daren）：不导航不点击

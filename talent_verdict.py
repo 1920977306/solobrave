@@ -139,7 +139,7 @@ def _shops_score(talent, marks):
         return 0
     if shops >= 5:
         return 15
-    if shops >= 1:
+    if shops >= 3:
         return 8
     return 0
 
