@@ -2291,7 +2291,7 @@ var _sb2ShellCount = null;
    prospect 在库中已 0 行（12-09 ABC 重算置换了全部词表），旧筛选导致候选 tab 恒空。
    默认进 recommend（候选）；回收站(status=archived)/空壳区模式发 tier 会把旧语义过滤空，这两种模式不发 */
 var _sb2TalentsTier = 'recommend';
-var _sb2TalentsTierCounts = {recommend: 0, pending_verify: 0, archived: 0, partner: 0};
+var _sb2TalentsTierCounts = {recommend: 0, recommend_stale: 0, pending_verify: 0, archived: 0, partner: 0, needs_review: 0};
 var _sb2TalentsPendingCount = 0;
 /* fix/page-size-fit 批注② 老大 20:01「画面铺满下面空一大截」: 页尺寸按容器实测动态算
    (仿商品库 _sb2PdsPageSize 思路, 但达人走服务端分页, 改 limit 后需重新拉取)
@@ -2493,8 +2493,9 @@ function sb2TalentsRowHtml(t, pageMaxGpm, pageMaxGmv){
     + '<td onclick="event.stopPropagation()"><input type="checkbox" class="sb2-talents-checkbox sb2-talents-row-check" data-tid="' + id + '" ' + checked + ' onchange="sb2TalentsToggleOne(\'' + id + '\', this.checked)"></td>'
     + '<td><div class="sb2-talents-talent"><div class="sb2-talents-avatar">' + avatarHtml + '</div>'
     +   '<div><div class="sb2-talents-name">' + name
-    +   (t.stale_recommend_recollection
-        ? '<span title="核心数据为过期实读（两个月前采集），联系前建议重采一次" style="display:inline-block;margin-left:6px;padding:1px 6px;font-size:11px;font-weight:normal;line-height:1.5;color:#b45309;background:#fef3c7;border-radius:4px;vertical-align:middle;cursor:help;">建议联系前重采</span>'
+    +   ((t.stale_recommend_recollection || t.tier === 'recommend_stale')
+        ? '<span title="核心数据为过期实读（两个月前采集），数据过期，联系前重采一次" style="display:inline-block;margin-left:6px;padding:1px 6px;font-size:11px;font-weight:normal;line-height:1.5;color:#b45309;background:#fef3c7;border-radius:4px;vertical-align:middle;cursor:help;">'
+          + (t.tier === 'recommend_stale' ? '数据过期，联系前重采一次' : '建议联系前重采') + '</span>'
         : '')
     +   '</div>'
     +   (handle ? '<div class="sb2-talents-handle">' + handle + '</div>' : '')
@@ -3209,7 +3210,10 @@ function sb2TalentsRenderTierTabs(){
     b.classList.toggle('active', b.dataset.tier === _sb2TalentsTier);
     var span = b.querySelector('span');
     if (span){
-      var n = (_sb2TalentsTierCounts || {})[b.dataset.tier] || 0;
+      var c = (_sb2TalentsTierCounts || {});
+      var n = c[b.dataset.tier] || 0;
+      /* 候选徽标 = 全实测 + 过期达标两档合计（商务视角 A 类总量，stale 行内另有徽标区分） */
+      if (b.dataset.tier === 'recommend') n = (c.recommend || 0) + (c.recommend_stale || 0);
       span.textContent = n ? ('(' + n + ')') : '';
     }
   });

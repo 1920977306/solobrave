@@ -23248,14 +23248,20 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             if q:
                 sql += " AND (LOWER(name) LIKE ? OR LOWER(douyin_id) LIKE ? OR LOWER(bio) LIKE ?)"
                 params.extend([f'%{q}%', f'%{q}%', f'%{q}%'])
-            if tier:
+            if tier == 'recommend':
+                # ★ 2026-12-09 A 类两档（老大拍板）：候选 tab = 全实测 recommend + 过期达标
+                #   recommend_stale（五条达标但含过期字段；排序沉底+行内徽标，前端区分）
+                sql += " AND COALESCE(tier, 'pending_verify') IN ('recommend', 'recommend_stale')"
+            elif tier:
                 sql += " AND COALESCE(tier, 'pending_verify') = ?"
                 params.append(tier)
             # ★ fix/talents-sort: 状态权重排序
             #   已合作 > 试投中 > 待联系 > 休息 > 黑名单 (沉底)
             #   二级按 total_gmv DESC (兜底近30天 GMV), 三级 followers DESC
-            sql += (" ORDER BY "
-                    "CASE COALESCE(cooperation_status, 'available') "
+            _stale_last = ("CASE WHEN COALESCE(tier, '') = 'recommend_stale' THEN 1 ELSE 0 END, "
+                           if tier == 'recommend' else "")
+            sql += (" ORDER BY " + _stale_last
+                    + "CASE COALESCE(cooperation_status, 'available') "
                     "  WHEN 'cooperating' THEN 0 "
                     "  WHEN 'communicating' THEN 1 "
                     "  WHEN 'available' THEN 2 "
@@ -23366,7 +23372,8 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         #   跟 facets 同口径思路；COALESCE 兼容老行）
         # ★ 2026-12-09 词表修正：分层后 tier ∈ recommend(A)/pending_verify(C)/archived(B)
         #   /partner(二期)；旧词表 prospect 已 0 行，NULL 行兜底归 pending_verify（C 类）
-        tier_counts = {'recommend': 0, 'pending_verify': 0, 'archived': 0, 'partner': 0}
+        tier_counts = {'recommend': 0, 'recommend_stale': 0, 'pending_verify': 0,
+                       'archived': 0, 'partner': 0, 'needs_review': 0}
         try:
             conn3 = _db_conn()
             try:
