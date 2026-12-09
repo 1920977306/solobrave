@@ -14184,3 +14184,19 @@ launch 加超时+失败标记 job failed 不挂死。
 - 核对证据在仓库外 `identity_probe_20261209/results/`；中文核对表为 `identity_probe_20261209/四账号主页身份核对表.md`，未提交。四个真实样本没有“同号改名”样本，因此改名放行只有构造测试覆盖，不宣称真机改名样本已验收。
 - 验证：身份聚焦 **63 passed**；路径修复交叉回归 **48 passed**；`py_compile`、`git diff --check` 通过。全仓 **2248 passed / 19 skipped / 6 failed**；六项失败在未修改基点 `76ebe5a` 的正确 worktree 中复跑也全部失败，属于既有红灯，不纳入本轮身份修复冒充全绿。
 - 边界：生产 worker 未部署本轮代码，生产业务库零写入；24 人试点未启动，第二批 143 人未启动。恢复试点仍卡在生产 worker 未加载新逻辑，需协调边部署后再评估，不在本轮自行续采。
+
+
+
+## §224 24 人试点只读身份核对：19 同名／3 改名／2 错号候选（2026-12-09，Kimi，已停）
+
+- 老大明确授权自行部署，只做部署与只读核对，不跑采集。生产 `/Users/qichen/solobrave-prod` 从 `76ebe5a` 快进至 `5364e9f9a6270eecba6f61d971b46e869a20c0e0`，无 tracked 工作区改动被覆盖，未推远端 main。
+- worker 先 graceful-daren 落盘，再以正确 label `com.solobrave.buyin-worker` 重启；新 PID 14800，启动时间 2026-12-09 14:55:40。`/open` 恢复团长端后 `browser_up=true / logged_in=true / queue_pending=0`。
+- 使用固定计划 `data/p0-2-pilot-plan.json` 的 24 人，逐一调用新 worker `/identity-check`；该入口只搜索→主页→平台身份响应，不进入采集队列、不逐详情 tab、不调用 LLM、不写达人业务库。
+- 最终分布：**昵称一致 19 / 同号改名 3 / 搜不到精确匹配（号有误候选）2 / 技术未核验 0**。
+- 同号改名 3 人均由主页 `account_douyin` 真源确认：
+  - `linjia66998`：林家小媳妇18号8点洗发水导膜专场 → 林家小媳妇10号8点谷雨护肤双十二补贴。
+  - `126612427`：吉他妈妈20号早上9:00童装大上新 → 吉他妈妈。
+  - `Lihua922`：李华李妈妈 → 李华李妈妈9号9点凸凸棉卫生巾年底大促。
+- 号有误候选 2 人：搭配师W／`dapeishi_w`、嘉嘉嘉曼（生活版）／`awen3339`，均返回 `SearchNoMatch: 搜索结果无精确匹配`。此结论只针对当前搜索与主页核对，不擅自改号或改库。
+- 24 行逐人记录均为 `business_writes=0 / llm_calls=0 / detail_tabs_visited=0`，汇总 `collect_jobs_sent=0`。报告在工作区 `pilot-24-identity-report.json`，未提交生产数据或浏览器档案。
+- 终核生产 HEAD 仍为 `5364e9f`，worker 已登录且队列 0。**24 人补采未启动，第二批 143 人未启动；核对后已停，等老大判断是否修两个错号候选及是否续采。**
