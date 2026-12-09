@@ -30,6 +30,16 @@ import urllib.error
 import hashlib
 import hmac
 import secrets
+
+# ── 达人准入闸谓词（2026-12-09，口径单一真源在 tools/talent_gates.py，
+#    POST 闸与 tools/talent_gating_sweep.py 分层共用；导入失败不许静默放行）──
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools'))
+try:
+    import talent_gates as _talent_gates
+except Exception as _tg_err:
+    _talent_gates = None
+    _TALENT_GATES_IMPORT_ERROR = _tg_err
+
 import base64
 import uuid
 import time
@@ -5580,6 +5590,17 @@ def _create_talent_internal(body, owner_auth):
         if existing:
             return (False, None, f"达人已存在: {existing['id']} (抖音号 {douyin_id} 重复)")
 
+    # ── 入库准入闸（2026-12-09，老大拍板：类目宽口径/粉丝线(产业带3000带证据)/活跃90天。
+    #    只拦「有实测数据证明不满足」；字段缺失放行，由分层 sweep 判 C。
+    #    闸只在新增插入时执行——PUT 富化（OCR 后补类目等）不受闸，避免误杀补数链路。
+    #    模块加载失败拒绝放行（检查工具不许静默坏）。──
+    if _talent_gates is None:
+        return (False, None, f'准入闸模块加载失败（talent_gates: {_TALENT_GATES_IMPORT_ERROR}）'
+                             f'——拒绝入库，请联系管理员修复')
+    _gate_ok, _gate_why = _talent_gates.check_post_gates(body)
+    if not _gate_ok:
+        return (False, None, _gate_why)
+
     # 匿名 localhost 强制拒写 (跟原 handler line 18254-18259 一致, 防 created_by='localhost' 脏数据)
     if _is_unidentified_localhost(owner_auth):
         return (False, None, 'Anonymous create forbidden: 无法确定归属 (X-Agent-Id 缺失)')
@@ -7022,7 +7043,7 @@ def _export_influencers_json_cache():
         conn = _db_conn()
         try:
             rows = conn.execute(
-                "SELECT * FROM talents WHERE COALESCE(status, 'active') != 'archived'").fetchall()
+                "SELECT * FROM talents WHERE COALESCE(status, 'active') NOT IN ('archived', 'pending_verify')").fetchall()
         finally:
             conn.close()
         influencers = [_talent_dict_to_influencer(_talent_row_to_dict(r)) for r in rows]
@@ -23202,7 +23223,7 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     params.append(status)
             elif include_demo:
                 # 没有 status 过滤但开了开关：仅排除归档
-                sql += " AND COALESCE(status, 'active') != 'archived'"
+                sql += " AND COALESCE(status, 'active') NOT IN ('archived', 'pending_verify')"
             if cooperation:
                 sql += " AND cooperation_status = ?"
                 params.append(cooperation)
@@ -23311,7 +23332,7 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                         _tcsql += " WHERE status = ?"
                         _tcparams.append(status)
                 else:
-                    _tcsql += " WHERE COALESCE(status, 'active') != 'archived'"
+                    _tcsql += " WHERE COALESCE(status, 'active') NOT IN ('archived', 'pending_verify')"
                 _tcsql += " GROUP BY t"
                 for _tc in conn3.execute(_tcsql, _tcparams).fetchall():
                     if _tc['t'] in tier_counts:
@@ -23516,6 +23537,18 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 return
         finally:
             conn.close()
+
+        # ── 入库准入闸（2026-12-09，老大拍板；与 _create_talent_internal 同款。
+        #    只拦「有实测数据证明不满足」；字段缺失放行，由 tools/talent_gating_sweep.py
+        #    分层判 C。模块加载失败拒绝放行（不许静默坏）。──
+        if _talent_gates is None:
+            self._send_json(500, {'error': f'准入闸模块加载失败（talent_gates: '
+                                          f'{_TALENT_GATES_IMPORT_ERROR}）——拒绝入库'})
+            return
+        _gate_ok, _gate_why = _talent_gates.check_post_gates(body)
+        if not _gate_ok:
+            self._send_json(422, {'error': _gate_why})
+            return
 
         row = _dict_to_talent_row(body)
         # 匿名 localhost 调用（无 X-Agent-Id / body agent_id）无法确定归属，拒绝写入，
@@ -24712,7 +24745,7 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         conn = _db_conn()
         try:
             rows = conn.execute(
-                "SELECT * FROM talents WHERE COALESCE(status, 'active') != 'archived'").fetchall()
+                "SELECT * FROM talents WHERE COALESCE(status, 'active') NOT IN ('archived', 'pending_verify')").fetchall()
         finally:
             conn.close()
         return {'version': '1.0',
