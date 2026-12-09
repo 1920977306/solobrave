@@ -176,3 +176,39 @@ def test_profile_header_followers_override_llm_and_visual_misread(monkeypatch, t
     assert put['followers'] == 3035
     assert put['__preserve_raw_existing'] is True
     assert '__suspect_cache' not in put
+
+
+@pytest.mark.parametrize('fields,expected_code', [
+    ({'name': '海贸箱包有限公司', 'total_products': 22, 'total_shops': 2}, 'merchant'),
+    ({'name': '普通达人', 'total_products': 20, 'total_shops': 3}, 'few_shops'),
+])
+def test_exclusion_finishes_without_analysis_post_or_put(monkeypatch, tmp_path,
+                                                          fields, expected_code):
+    calls, jobs = [], []
+    monkeypatch.setattr(bw, '_job_set', lambda cid, **kw: jobs.append((cid, kw)))
+    monkeypatch.setattr(bw, 'ARCHIVE_DIR', tmp_path)
+    monkeypatch.setattr(bw, 'collect_pipeline', lambda *args: {
+        'tabs_dom': {}, 'xhr_dump': {}, 'shots': [],
+        'profile_identity': {},
+    })
+    monkeypatch.setattr(bw, 'extract_fields', lambda *args: dict(fields, followers=10000))
+    monkeypatch.setattr(bw, '_vision_extract_fields', lambda shots: {})
+    monkeypatch.setattr(bw, 'summarize_for_notes', lambda fields: '')
+    monkeypatch.setattr(bw, 'analyze_talent', lambda fields: (_ for _ in ()).throw(
+        AssertionError('排除对象不应再调用合作评估')))
+    monkeypatch.setattr(bw._talent_exclusion, 'apply_by_douyin', lambda *args: [])
+    monkeypatch.setattr(bw, 'BROWSER', type('FakeBrowser', (), {'page': None})())
+
+    def fake_api(method, path, *args, **kwargs):
+        calls.append((method, path))
+        return {'ok': True}
+
+    monkeypatch.setattr(bw, 'api', fake_api)
+    bw._run_collect_impl({'id': f'exclusion-{expected_code}', 'name': fields['name'],
+                          'douyin_id': 'did-exclusion', 'only_empty': False})
+    assert calls
+    assert all(path != '/api/talents' and not path.startswith('/api/talents/')
+               for _method, path in calls)
+    assert jobs[-1][1]['status'] == 'done'
+    assert jobs[-1][1]['excluded']['code'] == expected_code
+    assert (tmp_path / f'daren_{fields["name"]}.json').exists()

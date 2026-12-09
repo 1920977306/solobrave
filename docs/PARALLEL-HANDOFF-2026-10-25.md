@@ -185,6 +185,7 @@ curl -s -X POST "http://127.0.0.1:8092/admin/api/plan-scan?token=$TOKEN" \
 | `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / 补采相关测试 | A 边 | 2026-12-07 22:24 | ✅ 已交（a301bb4） | 灰层补采只补空：固定计划 ID、防整行 UPDATE 隐性归一化、生产旧值恢复与试点验收 |
 | `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_backfill_gray.py` / `scripts/p0_2_replay_identity.py` / 相关测试 | A 边 | 2026-12-08 本轮 | ✅ 已交（76ebe5a） | 串号定位与粉丝漂移：取消首行盲选、搜索列表就绪等待、精确选行、点击后目标昵称校验及最多 2 次重试；粉丝 ±20% 内更新留历史、超幅字段级转人工；四归档仅离线回放，零新采集。归档无点击前搜索 DOM，目标排位/当时加载状态不可判定；归档 `fields.douyin_id` 可能在提取缺失时由请求参数回填，不能证明页面身份，四个样本需另做主页核验。聚焦 162 passed；全仓 2226 passed / 15 skipped / 5 failed，5 项在基点 a301bb4 隔离复跑同样失败，属既有红灯 |
 | `buyin_worker.py` / `solobrave-server.py` / `scripts/p0_2_replay_identity.py` / 身份相关测试 | A 边（Kimi 隔离 clone） | 2026-12-09 本轮 | ⏳ 本轮交 | 同号改名：主页真源支持平台 XHR `aweme_id`、主页 profile `account_douyin` 或可见主页抖音号文本，搜索卡片/URL/请求回填不作身份真值；同号昵称不同更新 `name` 并留历史，异号拒绝。四人只读核对：两例异号拒绝、两例同号同名；生产未部署，24 人试点未启动 |
+| `buyin_worker.py` / `tools/talent_exclusion.py` / `scripts/apply_talent_exclusions.py` / 排除相关测试 | A 边（Kimi 隔离 clone） | 2026-12-09 本轮 | ✅ 本轮交（见 §226） | 公司/店名、详情页明确无数据、实测商品 0 删除并备份；实测店铺 1–4 家归档不合作；未采集不当作 0，合作/跟进记录保护；不改商品匹配 |
 | `daren_bot/executors.py` | A 边 | 2026-10-25 17:40 | ✅ 18:10 已交 | `NeedLogin` 异常 + 不回退 + 通道探活 |
 | `daren_bot/handler.py` | A 边 | 2026-10-25 18:05 | ✅ 18:10 已交 | 只在 `_route_product` 加前置预检 |
 | `daren_bot/config.py` / `main.py` / `admin.py` | A 边 | 2026-10-25 18:05 | ✅ 18:10 已交 | 告警配置 / 启动巡检 / 后台告警区 |
@@ -14226,3 +14227,18 @@ launch 加超时+失败标记 job failed 不挂死。
   - `126612427`：吉他妈妈。
   - `Lihua922`：李华李妈妈9号9点凸凸棉卫生巾年底大促。
 - 终核生产主服务 HTTP 200，worker `browser_up=true / logged_in=true / queue_pending=0`。报告在工作区 `pilot-22-final-report.json`，运行明细 `pilot-22-collection-report.json`；不提交生产数据库、浏览器归档或日志。
+
+
+
+## §226 非达人删除与低店铺数归档：清理 11 人并堵住新入库（2026-12-09，Kimi，生产库已清理／worker 未部署）
+
+- 决策卡：服务「选达人」=是；服务「训练 AI」=否；客户能看到=否。只动达人排除、采集写库前闸门与关联清理，**不改商品匹配**。
+- 老大口径：公司/店名、详情页全部数据区明确无数据、实测带货商品为 0 的账号直接删除并跳过；实测只卖 1–4 家商家的账号不可合作，移出候选并归档「不合作」。**未采集不等于 0**；已有合作单或跟进记录的档案禁止自动硬删。
+- 实现：`tools/talent_exclusion.py` 统一分类与执行闸；`buyin_worker.py` 在身份核验后、AI 合作评估及达人 POST/PUT 前排除；广场公司/店名不再只打 merchant 标记，而是直接排除。清理脚本 `scripts/apply_talent_exclusions.py` 默认 dry-run，`--apply` 必须同时给 `--audit-dir`，先整库备份再逐条处理。
+- 生产 dry-run 精确命中 11 人，随后执行：硬删除 10 个公司/店名候选（红谷箱包贵阳总店、嵩翎箱包2店、渡诺班尼鞋靴工厂店、海贸箱包有限公司、千喜箱包工厂、轩尼哲米乐乐箱包总店、温州曜恒鞋靴工厂、桑坡胖飞飞鞋靴工厂、佳佳箱包工厂、乐姐箱包工厂店10）；明赫箱包6 因 `total_shops=3` 实测而归档 `archived／不合作`，并写分层历史。
+- 终核：10 人均已不在 `talents`，其字段标记、字段历史、分层历史、商品匹配、采集和推荐活跃关联均为 0；额外清掉 1 条采集残留和 1 条推荐残留，删除前已逐行备份。既有 `product_talent_match_backup_20261123-142908` 是历史备份表，按“留备份”口径保留，不算活跃残留。
+- 无误删：清理前后达人 ID 集合差异仅为上述 10 个删除对象，没有意外缺失或新增；143 个空壳仍全部保留。复跑清理 dry-run `matched=0`。
+- 候选四态改前（269 人）绿 83／黄 24／灰 162／红 0；改后（258 人）**绿 76／黄 21／灰 161／红 0**。灰层改前 `multiple=143、only_followers=19`，改后 `multiple=143、only_followers=18`；减少的是非达人与不可合作对象，不把空壳转成结论。
+- 备份与报告均在仓库外工作区：`../talent-exclusion-backups/solobrave-before-exclusions-1796810543569.db`（SQLite integrity_check=ok，含全部 11 人）、逐人 JSON、`orphan-references-1796810705677.json`；执行报告 `../talent-exclusion-apply-report.json`。数据库、备份和日志均未提交。
+- 验证：排除、采集写库、广场扫描及关联删除聚焦回归 **115 passed**；只有既有 3 条 invalid escape `DeprecationWarning`。`py_compile` 通过。
+- 边界：本轮已直接清理生产业务库，但**生产 worker 尚未加载本轮新代码**；不得恢复此前停批的 22 人试点或 143 人批次。代码部署需协调边合入后执行，不能把“本地提交”写成“生产规则已生效”。

@@ -59,9 +59,11 @@ from daren_bot import llm_text  # noqa: E402
 from daren_bot import llm_usage  # noqa: E402
 try:
     from tools import talent_merchant as _talent_merchant  # noqa: E402
-    # ★ 商家号谓词单一真源（P2 隔离 2026-11-23）：形态学词表，decide 硬闸+入库打标
+    from tools import talent_exclusion as _talent_exclusion  # noqa: E402
+    # 公司/店名谓词 + 非达人删除、低店铺数归档共用同一套规则。
 except Exception:                                               # pragma: no cover
     _talent_merchant = None
+    _talent_exclusion = None
 
 # ─────────────────────────────── 配置 ───────────────────────────────
 PROD_DIR = Path('/Users/qichen/solobrave-prod')
@@ -4136,10 +4138,24 @@ def _square_decide(payload):
     snapshot = {'主推类目': main_cate, '30天结算额': [settle_low, settle_high],
                 '粉丝指数': followers}
     tid_existing = _square_talent_id_by_douyin(did)
-    # ★ 商家号硬闸（P2 隔离 2026-11-23，谓词单一真源 tools/talent_merchant）：
-    # 名字是公司/店名形态 ⇒ 永不进 B 表推荐位（老大口径「公司名或店名直接 pass」）。
-    # 不丢弃：入库照入、remark 打标；返回 merchant:true 让 agent 改判排除。
+    # ★ 2026-12-09 新口径：公司/店名不是达人，直接排除；旧候选删除并留备份。
     _is_merchant = bool(_talent_merchant and _talent_merchant.is_merchant_name(name))
+    if _is_merchant:
+        exclusion = {'action': 'delete', 'code': 'merchant',
+                     'reason': f'公司/店名账号，不是达人：{name}'}
+        exclusion_results = _talent_exclusion.apply_by_douyin(
+            DB_PATH, did, exclusion, PROD_DIR / 'data' / 'talent-exclusions')
+        try:
+            with open(SQUARE_REJECTS_LOG, 'a', encoding='utf-8') as fp:
+                fp.write(json.dumps({'at': now_ms, 'verdict': '排除',
+                                     'reason': exclusion['reason'], 'candidate': cand,
+                                     'exclusion_results': exclusion_results}, ensure_ascii=False) + '\n')
+        except Exception as e:
+            log(f'[SquareDecide] 商家号排除审计失败（不阻断）: {e}')
+        if tid_existing:
+            _square_double_write_rec(tid_existing, name, None, 'delete')
+        return ({'ok': True, 'inserted': False, 'verdict': '排除', 'merchant': True,
+                 'exclusion_results': exclusion_results}, 200)
     if verdict == '排除':
         try:
             with open(SQUARE_REJECTS_LOG, 'a', encoding='utf-8') as fp:
@@ -4153,8 +4169,7 @@ def _square_decide(payload):
                  'merchant': _is_merchant}, 200)
     if tid_existing:
         if verdict == '值得联系':
-            if not _is_merchant:
-                _square_double_write_rec(tid_existing, name, snapshot, 'upsert')
+            _square_double_write_rec(tid_existing, name, snapshot, 'upsert')
         else:   # 存疑改判：当日推荐位撤下（B 表=当日值得联系集合）
             _square_double_write_rec(tid_existing, name, None, 'delete')
         return ({'ok': True, 'inserted': False, 'duplicate': True,
@@ -4165,8 +4180,6 @@ def _square_decide(payload):
         'square_judgment': {'verdict': verdict, 'reason': reason,
                             'judged_at': now_ms, 'judged_by': SQUARE_DUTY_AGENT},
     }
-    if _is_merchant:
-        remark['merchant'] = True   # 商家号标记（不删只标，默认排除推荐/触达/匹配池）
     f = {
         'name': name, 'avatar': '', 'douyin_id': did,
         'douyin_uid': str(cand.get('达人ID') or ''),
@@ -4178,13 +4191,11 @@ def _square_decide(payload):
         'remark': json.dumps(remark, ensure_ascii=False),
     }
     tid = _square_insert_talent(f, 'square_scan_' + datetime.now().strftime('%Y%m%d'))
-    if verdict == '值得联系' and not _is_merchant:
+    if verdict == '值得联系':
         _square_double_write_rec(tid, name, snapshot, 'upsert')
     log(f'[SquareDecide] 入库 {name}（{did}）← {verdict}：{reason[:40]}')
-    if _is_merchant:
-        log(f'[SquareDecide] 商家号标记 {name}（{did}）← 不入推荐位')
     return ({'ok': True, 'inserted': True, 'talent_id': tid,
-             'verdict': verdict, 'merchant': _is_merchant}, 200)
+             'verdict': verdict, 'merchant': False}, 200)
 
 
 def _wan(v) -> str:
@@ -5962,6 +5973,34 @@ def _assert_collect_page_safe(page):
         raise SquareRiskBlocked('采集页出现验证码/滑块/风险提示，立即停止')
 
 
+def _finish_collect_exclusion(row, fields, material, exclusion):
+    """非达人/不可合作：不再 POST/PUT；旧候选按规则删除或归档并留审计。"""
+    cid, name = row['id'], row['name']
+    douyin_id = row.get('douyin_id') or fields.get('douyin_id') or ''
+    results = []
+    if douyin_id:
+        results = _talent_exclusion.apply_by_douyin(
+            DB_PATH, douyin_id, exclusion, PROD_DIR / 'data' / 'talent-exclusions')
+    protected = [r for r in results if r.get('status') == 'protected']
+    talent_id = next((r['id'] for r in results if r.get('status') in ('deleted', 'archived')), '')
+    archive = ARCHIVE_DIR / f'daren_{name}.json'
+    archive.write_text(json.dumps({
+        'collect_id': cid, 'name': name, 'douyin_id': douyin_id,
+        'talent_id': talent_id, 'collected_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'excluded': exclusion, 'exclusion_results': results, 'fields': fields,
+        'material_summary': {'tabs': list((material.get('tabs_dom') or {}).keys()),
+                             'shots': material.get('shots') or []},
+    }, ensure_ascii=False, indent=1), encoding='utf-8')
+    api('POST', f'/api/talent-collects/{cid}',
+        {'status': 'done', 'talent_id': talent_id})
+    stage = '排除需人工处理（有合作历史）' if protected else f'已排除：{exclusion["reason"]}'
+    _job_set(cid, status='done', talent_id=talent_id, stage=stage,
+             excluded=exclusion, exclusion_results=results,
+             needs_manual_review=protected or None, shots=material.get('shots') or [])
+    log(f'[Job] {cid} {stage}；未执行达人 POST/PUT')
+    return results
+
+
 def _run_collect_impl(row):
     cid = row['id']
     name, douyin_id = row['name'], row.get('douyin_id') or ''
@@ -6061,20 +6100,26 @@ def _run_collect_impl(row):
         except Exception:
             pass
 
-        # ── 团长视角合作评估（ai_analysis/risk_rating 落库，报告端展示）──
+        # ── 写库前身份闸：先确认页面身份，再允许任何删除/归档动作 ──
+        only_empty = _collect_only_empty(row)
+        verified_rename = profile_identity.get('status') == 'renamed'
+        if only_empty:
+            _assert_collect_identity(name, fields.get('name'), douyin_id, profile_identity)
+            log(f'[Job] {cid} 页面身份核验通过: {fields.get("name")}')
+
+        # ── 老大 2026-12-09 新口径：非达人删除；店铺 1–4 家归档不合作 ──
+        exclusion = _talent_exclusion.classify(fields, material.get('tabs_dom'))
+        if exclusion:
+            _finish_collect_exclusion(row, fields, material, exclusion)
+            return
+
+        # ── 团长视角合作评估（排除对象不再消耗 LLM，也不写入评估）──
         _job_set(cid, stage='AI 合作评估')
         verdict, analysis_text, _reason = analyze_talent(fields)
         if verdict:
             fields['risk_rating'] = verdict
             fields['ai_analysis'] = analysis_text
             log(f'[Job] {cid} 评估结论: {verdict}')
-
-        # ── 写库前身份闸：只补空任务必须核验目标；同号改名可过，异号连 POST 也不允许 ──
-        only_empty = _collect_only_empty(row)
-        verified_rename = profile_identity.get('status') == 'renamed'
-        if only_empty:
-            _assert_collect_identity(name, fields.get('name'), douyin_id, profile_identity)
-            log(f'[Job] {cid} 页面身份核验通过: {fields.get("name")}')
 
         # ── 写库：POST 优先（服务端去重），重名/已存在则 PUT 更新（管理员身份，可更新主库）──
         _job_set(cid, stage='写入达人库')
