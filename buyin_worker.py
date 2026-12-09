@@ -6038,10 +6038,12 @@ def _run_collect_impl(row):
         # ★ fix/2026-12-06 璐妈妈案：详情页有真值绝不走兜底 —— 页头「X万粉丝」确定性
         #   直读优先；读不到才退回性别和回填（仍打 __suspect_cache 标）。
         _dom_fw = _read_followers_from_dom(material.get('tabs_dom'))
-        if _dom_fw and _followers_is_missing(fields):
+        if _dom_fw:
+            if fields.get('followers') != _dom_fw:
+                log(f'[Job] {cid} followers 以详情页头部直读为准: '
+                    f'{fields.get("followers")!r}→{_dom_fw}（不走兜底）')
             fields['followers'] = _dom_fw
             suspect_cache = False
-            log(f'[Job] {cid} followers 详情页头部直读: {_dom_fw}（不走兜底）')
         else:
             suspect_cache = _fill_missing_fields(fields)
         if suspect_cache:

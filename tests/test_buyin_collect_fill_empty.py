@@ -139,3 +139,40 @@ def test_fill_empty_rename_body_has_only_narrow_rename_channel():
 def test_fill_empty_non_rename_body_has_no_rename_channel():
     body = bw._collect_put_body({'category': '鞋靴箱包'}, True, False, verified_rename=False)
     assert '__rename_verified' not in body
+
+
+def test_profile_header_followers_override_llm_and_visual_misread(monkeypatch, tmp_path):
+    """真实事故形状：页头 3035，LLM/视觉都读成 303；确定性 DOM 真值必须最后覆盖。"""
+    calls = []
+    monkeypatch.setattr(bw, '_job_set', lambda *args, **kwargs: None)
+    monkeypatch.setattr(bw, 'collect_pipeline', lambda *args: {
+        'tabs_dom': {'概览': '海乐同鞋靴箱包梅\n3035粉丝江西·南昌'},
+        'xhr_dump': {}, 'shots': [],
+        'profile_identity': verified_identity(
+            status='matched', actual_id='87982709172', actual_name='海乐同鞋靴箱包梅'),
+    })
+    monkeypatch.setattr(bw, 'extract_fields', lambda *args: {
+        'name': '海乐同鞋靴箱包梅', 'douyin_id': '87982709172', 'followers': 303,
+    })
+    monkeypatch.setattr(bw, '_vision_extract_fields', lambda shots: {'followers': 303})
+    monkeypatch.setattr(bw, 'summarize_for_notes', lambda fields: '')
+    monkeypatch.setattr(bw, 'analyze_talent', lambda fields: ('', '', ''))
+    monkeypatch.setattr(bw, 'BROWSER', type('FakeBrowser', (), {'page': None})())
+    monkeypatch.setattr(bw, 'ARCHIVE_DIR', tmp_path)
+
+    def fake_api(method, path, body=None, *args, **kwargs):
+        calls.append((method, path, body))
+        if method == 'POST' and path == '/api/talents':
+            return {'duplicate': True, 'can_update': True, 'id': 'tal_sq_2a48963096'}
+        return {'ok': True}
+
+    monkeypatch.setattr(bw, 'api', fake_api)
+    bw._run_collect_impl({
+        'id': 'followers-dom-priority-test', 'name': '海乐同鞋靴箱包梅',
+        'douyin_id': '87982709172', 'only_empty': True,
+    })
+    put = next(body for method, path, body in calls
+               if method == 'PUT' and path == '/api/talents/tal_sq_2a48963096')
+    assert put['followers'] == 3035
+    assert put['__preserve_raw_existing'] is True
+    assert '__suspect_cache' not in put
