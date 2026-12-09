@@ -23195,11 +23195,15 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         category = query.get('category', [''])[0]
         talent_category = query.get('talent_category', [''])[0]  # 主营类目筛选（与 fans 类目 category 区分）
         rating = query.get('rating', [''])[0].upper()  # 评级筛选：A/B/C/D/'NONE'(空值)
-        status = query.get('status', ['active'])[0]
+        status = query.get('status', [''] if query.get('tier') else ['active'])[0]
         include_demo = query.get('include_demo', ['0'])[0] == '1'
-        # ★ feat/talent-tier: 分层筛选（partner/prospect/archived；空=不按 tier 过滤，
-        #   兼容旧调用方）。达人库主界面默认只给 partner（派单一期）。
+        # ★ feat/talent-tier: 分层筛选（recommend/pending_verify/archived/partner；空=不按 tier 过滤，
+        #   兼容旧调用方）。达人库主界面按 tier tab 走（12-09 词表修正）。
+        # ★ 2026-12-09：tier 是权威分层——带 tier 参数时默认不再叠 status='active'
+        #   （否则 status=archived 的 A 类会被双重过滤挡在候选 tab 外）；显式传 status 语义不变
         tier = query.get('tier', [''])[0]
+        if 'status' not in query and tier:
+            query['status'] = ['']
         offset = int(query.get('offset', ['0'])[0])
         limit = int(query.get('limit', ['50'])[0])
         # ★ P2-① 空壳隔离：默认排除空壳（不混正常列表）；shells=only 只看空壳；shells=all 全量
@@ -23245,7 +23249,7 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 sql += " AND (LOWER(name) LIKE ? OR LOWER(douyin_id) LIKE ? OR LOWER(bio) LIKE ?)"
                 params.extend([f'%{q}%', f'%{q}%', f'%{q}%'])
             if tier:
-                sql += " AND COALESCE(tier, 'prospect') = ?"
+                sql += " AND COALESCE(tier, 'pending_verify') = ?"
                 params.append(tier)
             # ★ fix/talents-sort: 状态权重排序
             #   已合作 > 试投中 > 待联系 > 休息 > 黑名单 (沉底)
@@ -23360,11 +23364,13 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                 shell_count = None
         # ★ feat/talent-tier: 三层 tab 徽标计数（只按 status 过滤，跟当前筛选无关，
         #   跟 facets 同口径思路；COALESCE 兼容老行）
-        tier_counts = {'partner': 0, 'prospect': 0, 'archived': 0}
+        # ★ 2026-12-09 词表修正：分层后 tier ∈ recommend(A)/pending_verify(C)/archived(B)
+        #   /partner(二期)；旧词表 prospect 已 0 行，NULL 行兜底归 pending_verify（C 类）
+        tier_counts = {'recommend': 0, 'pending_verify': 0, 'archived': 0, 'partner': 0}
         try:
             conn3 = _db_conn()
             try:
-                _tcsql = "SELECT COALESCE(tier, 'prospect') AS t, COUNT(*) AS n FROM talents"
+                _tcsql = "SELECT COALESCE(tier, 'pending_verify') AS t, COUNT(*) AS n FROM talents"
                 _tcparams = []
                 if status:
                     if include_demo and status == 'active':
@@ -23373,8 +23379,8 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     else:
                         _tcsql += " WHERE status = ?"
                         _tcparams.append(status)
-                else:
-                    _tcsql += " WHERE COALESCE(status, 'active') NOT IN ('archived', 'pending_verify')"
+                # ★ 2026-12-09：无显式 status 时计数用全量分层人口（tier tab 徽标必须
+                #   反映分层全貌；旧默认排除 status=archived/pending_verify 会让徽标与列表脱节）
                 _tcsql += " GROUP BY t"
                 for _tc in conn3.execute(_tcsql, _tcparams).fetchall():
                     if _tc['t'] in tier_counts:

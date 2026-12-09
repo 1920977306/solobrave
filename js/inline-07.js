@@ -2286,9 +2286,12 @@ var _sb2TalentsShowArchived = false;
 var _sb2TalentsShowShells = false;
 var _sb2ShellCount = null;
 /* ★ feat/talent-tier 2026-12-06: 三层分层（派单-达人库分层与合作导入 一期骨架）
-   默认进 partner；回收站(status=archived)/空壳区模式发 tier 会把旧语义过滤空，这两种模式不发 */
-var _sb2TalentsTier = 'partner';
-var _sb2TalentsTierCounts = {partner: 0, prospect: 0, archived: 0};
+   ★ 2026-12-09 分层词表修正（老大紧急拍板）：tier 词表从 partner/prospect/archived
+   改为 recommend(A候选)/pending_verify(C待核实)/archived(B归档)/partner(二期合作过)。
+   prospect 在库中已 0 行（12-09 ABC 重算置换了全部词表），旧筛选导致候选 tab 恒空。
+   默认进 recommend（候选）；回收站(status=archived)/空壳区模式发 tier 会把旧语义过滤空，这两种模式不发 */
+var _sb2TalentsTier = 'recommend';
+var _sb2TalentsTierCounts = {recommend: 0, pending_verify: 0, archived: 0, partner: 0};
 var _sb2TalentsPendingCount = 0;
 /* fix/page-size-fit 批注② 老大 20:01「画面铺满下面空一大截」: 页尺寸按容器实测动态算
    (仿商品库 _sb2PdsPageSize 思路, 但达人走服务端分页, 改 limit 后需重新拉取)
@@ -3226,14 +3229,14 @@ function sb2TalentsMaybeTierEmpty(all){
   if (all && all.length) return;
   var tbody = document.getElementById('sb2TalentsTbody');
   if (!tbody) return;
-  var n = (_sb2TalentsTierCounts && _sb2TalentsTierCounts.prospect) || 0;
+  var n = (_sb2TalentsTierCounts && _sb2TalentsTierCounts.recommend) || 0;
   tbody.innerHTML = '<tr><td colspan="13"><div class="sb2-tier-empty">'
     + '<div class="sb2-tier-empty-icon">🤝</div>'
     + '<div class="sb2-tier-empty-title">合作过的达人还没导入</div>'
     + '<div class="sb2-tier-empty-sub">当前库里 <b>' + n + '</b> 位是采集来的候选达人</div>'
     + '<div class="sb2-tier-empty-actions">'
     + '<button class="sb2-talents-btn sb2-talents-btn-primary" onclick="sb2TalentsPickImportCsv()">导入合作达人</button>'
-    + '<button class="sb2-talents-btn" onclick="sb2TalentsSelectTier(\'prospect\')">先看看候选池</button>'
+    + '<button class="sb2-talents-btn" onclick="sb2TalentsSelectTier(\'recommend\')">先看看候选池</button>'
     + '</div></div></td></tr>';
 }
 

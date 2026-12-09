@@ -16332,9 +16332,10 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
           .sb2-tier-pending-reason{color:#b26a00;background:#fff7e6;padding:1px 8px;border-radius:10px;font-size:12px;}
         </style>
         <div class="segmented-control" id="sb2TalentsTierTabs">
-          <button class="segmented-item active" data-tier="partner" onclick="sb2TalentsSelectTier('partner')">合作过 <span id="sb2TierCountPartner"></span></button>
-          <button class="segmented-item" data-tier="prospect" onclick="sb2TalentsSelectTier('prospect')">候选 <span id="sb2TierCountProspect"></span></button>
+          <button class="segmented-item active" data-tier="recommend" onclick="sb2TalentsSelectTier('recommend')">候选 <span id="sb2TierCountRecommend"></span></button>
+          <button class="segmented-item" data-tier="pending_verify" onclick="sb2TalentsSelectTier('pending_verify')">待核实 <span id="sb2TierCountPendingVerify"></span></button>
           <button class="segmented-item" data-tier="archived" onclick="sb2TalentsSelectTier('archived')">归档 <span id="sb2TierCountArchived"></span></button>
+          <button class="segmented-item" data-tier="partner" onclick="sb2TalentsSelectTier('partner')">合作过 <span id="sb2TierCountPartner"></span></button>
         </div>
       </div>
       <input type="file" id="sb2TalentsImportFile" accept=".csv" style="display:none" onchange="sb2TalentsOnImportFile(this)">
@@ -19635,7 +19636,7 @@ i[class^="sb2-ico-"]{ display:inline-block; width:13px; height:13px; vertical-al
      v2 (202609241444): 初始破缓存 + skip-device 守卫
      v3 (202609241420): probe 误导文案澄清 (fingerprint fallback → token-only) -->
 <script src="openclaw-client.js?v=ocowner1a20261008"></script>
-<script src="js/inline-07.js?v=freshsort1a20261209"></script>
+<script src="js/inline-07.js?v=tiervocab1a20261209"></script>
 
 <!-- Match Result Modal -->
 <div class="product-modal-overlay" id="matchModalOverlay" onclick="closeMatchModal()">
