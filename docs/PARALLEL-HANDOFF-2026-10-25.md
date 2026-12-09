@@ -14200,3 +14200,19 @@ launch 加超时+失败标记 job failed 不挂死。
 - 号有误候选 2 人：搭配师W／`dapeishi_w`、嘉嘉嘉曼（生活版）／`awen3339`，均返回 `SearchNoMatch: 搜索结果无精确匹配`。此结论只针对当前搜索与主页核对，不擅自改号或改库。
 - 24 行逐人记录均为 `business_writes=0 / llm_calls=0 / detail_tabs_visited=0`，汇总 `collect_jobs_sent=0`。报告在工作区 `pilot-24-identity-report.json`，未提交生产数据或浏览器档案。
 - 终核生产 HEAD 仍为 `5364e9f`，worker 已登录且队列 0。**24 人补采未启动，第二批 143 人未启动；核对后已停，等老大判断是否修两个错号候选及是否续采。**
+
+
+
+## §225 达人库准入闸 + 全库三分类分层落地（2026-12-09，Kimi，已闭环）
+
+- 拍板口径（老大 12-09 18:33 回复.txt）：五条标准（商品数≥10 / 店铺数≥3 / 粉丝≥1万 / 类目匹配 / 近90天活跃），类目改宽口径（鞋靴箱包、服饰内衣算匹配），产业带特征词达人粉丝放宽 3000 但必须有带货证据，只出清单→升级为执行分层。
+- 施工（main 直接施工模式，commit `6f73907`，已推 origin/main）：
+  - `tools/talent_gates.py` 口径单一真源（POST 闸 `check_post_gates` + 分层 `classify` 共用）：类目宽口径、粉丝线（产业带 3000 带证据 / 常规 1万）、活跃 90 天闸（updated_at 毫秒代理，老大明示现在够用）、**商家号硬闸**（复用 `talent_merchant.is_merchant_name`，与五条准入正交——海贸 154 万粉五条全过也无合作价值）。
+  - `solobrave-server.py`：`POST /api/talents` 双入口闸（`_handle_post_talent` 主入口 + `_create_talent_internal` 派单入口），模块加载失败拒绝放行（不许静默坏）；PUT 富化补数链路不闸。4 处 `!= 'archived'` → `NOT IN ('archived','pending_verify')`（导出缓存/匹配池/influencer 列表，replace_all）。
+  - `tools/talent_gating_sweep.py`：--dry-run 默认，--apply 自动 `shutil.copy2` 备份（`data/solobrave.db.gating-bak-<时间戳>`）；只动 active/pending_verify，archived/demo 不追诉不复活；UPDATE 带 `COALESCE(status,'active') IN ('active','pending_verify')` 乐观条件。
+- **分层结果（已落库）**：A 达标 **9 人**（璐妈妈🍂 12.2万/40品/25店、仙女不是先生 20万/171/92、方也Vicky 1.1万/63/51、赵西瓜 3.9万/227/201、小钢牙阡阡 1.1万/85/70、崔崔是小安妈 1.07万/162/65、王悦悦呀 4.3万/217/172、梦慈麻麻 9万/963/183、洁洁爱户外 1.28万/151/63）；B 不达标 **138 人**（其中 10 商家号）；C 数据不足 **124 人**。库分布：active 9 / archived 139 / pending_verify 124。备份 `data/solobrave.db.gating-bak-20261209-183906` 与 `-184615`。
+- **意外发现——启动迁移回灌复活（已修）**：18:39 重启后 10 个商家号以 status='active' 批量重现（updated_at 同一毫秒）。根因：它们此前被物理删除出 SQLite，但 `data/influencers/index.json` 陈旧缓存仍在，`_migrate_influencers_json_to_sqlite` 每次启动把 JSON 里 SQLite 没有的 id 当新记录导入且**硬编码 status='active'**。修复路径：sweep 归档后重启即自愈（迁移跳过现存 id + `_export_influencers_json_cache` 按新查询重写缓存，复测 JSON 缓存仅 9 条 A 类、无商家残留）。**残留口子：物理删除 SQLite 行但 JSON 缓存未刷新的，重启仍会复活——已靠启动顺序自愈一轮，根治需删数路径联动刷新缓存，登记 P2 观察。**
+- 真机实测（重启后活体三探针）：类目不匹配（智能家居）→ 422 ✓；商家号（探针箱包有限公司，8万粉+合法类目）→ 422 ✓；产业带放宽（鞋靴词+5000粉+15品4店证据）→ 200 ✓。探针行已 DELETE 清理。
+- 测试：`tests/test_talent_gates.py` **19 passed**（含商家号拒绝、产业带词与商家词表不误杀回归、商家号全数据仍判 B）。存量脆弱性备注：单文件 pytest 直跑会因 conftest exec_module 缺项目根 sys.path 报 `No module named 'douyin_parser'`，须 `python -m pytest` 从项目根跑（既有问题，非本轮引入）。
+- **遗留观察项（不归属本单）**：buyin_worker（PID 18541）有 8 条 pending 采集任务（tcr_17968122727xx/28xx）卡死循环重采已归档商家页，反复 PUT 刷 updated_at（PUT 不动 status，不会越权复活分层，但污染时间戳代理活跃判据——sweep 已跑完不受影响，下轮分层前需清）。归档商家如被物理删除仍会经 JSON 缓存复活（见上 P2）。
+- 本轮未跑采集（老大指令），单轮 <1.5h。
