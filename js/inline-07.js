@@ -2645,6 +2645,13 @@ function sb2TalentsRenderSide(){
 function sb2TalentsRenderPager(){
   var pager = document.getElementById('sb2TalentsPager');
   if (!pager) return;
+  /* ★ feat/scroll-mode: 滚动模式下整页已全渲, 翻页器退场 */
+  if (window._sb2TalentsScrollMode){
+    pager.innerHTML = '';
+    pager.style.display = 'none';
+    return;
+  }
+  pager.style.display = '';
   var total = _sb2TalentsTotal;
   var page = _sb2TalentsPage;
   var limit = _sb2TalentsLimit;
@@ -2986,6 +2993,9 @@ function sb2TalentsApplyFilters(){
 /* 当前页切片 (表格/全选/并发池都只吃当前页) */
 function sb2TalentsPageItems(){
   var list = _sb2TalentsList || [];
+  /* ★ feat/scroll-mode (老大 12-10:「我要滑到最后一个」): 本地全量 ≤800 时整页渲染,
+     列表区原生滚动(滚得到最后一个); 只有超 800 的超大池才退回分页模式 */
+  if (window._sb2TalentsScrollMode) return list;
   var start = (_sb2TalentsPage - 1) * _sb2TalentsLimit;
   return list.slice(start, start + _sb2TalentsLimit);
 }
@@ -3000,6 +3010,7 @@ function sb2TalentsRenderLocal(){
     wrap._wheelPagingBound = true;
     var acc = 0, lock = false;
     wrap.addEventListener('wheel', function(e){
+      if (window._sb2TalentsScrollMode) return;  /* 滚动模式: 原生滚动, 不拦滚轮 */
       var limit = window._sb2TalentsLimit || 12;
       var totalPages = Math.max(1, Math.ceil((window._sb2TalentsTotal || 0) / limit));
       if (totalPages <= 1) return;  /* 单页无可翻, 滚轮交还页面 */
@@ -3016,6 +3027,11 @@ function sb2TalentsRenderLocal(){
       if (typeof sb2TalentsGoPage === 'function') sb2TalentsGoPage(p);
     }, { passive: false });
   })();
+  /* ★ feat/scroll-mode: 全量 ≤800 → 滚动模式(整页渲染+原生滚动), 否则分页模式 */
+  window._sb2TalentsScrollMode = ((_sb2TalentsList || []).length > 0
+    && (_sb2TalentsList.length <= 800));
+  var _scrollWrap = document.querySelector('.sb2-talents-table-wrap');
+  if (_scrollWrap) _scrollWrap.style.overflowY = window._sb2TalentsScrollMode ? 'auto' : '';
   sb2TalentsUpdateHeroTitle();
   var heroSub = document.getElementById('sb2TalentsHeroSub');
   if (heroSub) {
@@ -3128,8 +3144,9 @@ async function sb2TalentsLoad(){
     sb2TalentsRenderLocal();
     /* feat/talent-tier: partner 空层必须给引导态，不能白屏（派单硬要求） */
     sb2TalentsMaybeTierEmpty(all);
-    /* ★ r39-P0: 启动匹配商品数并发池 — 只对当前页未 populate 的行, 翻页换页自行补 */
-    sb2TalentsStartMatchCount(pageItems);
+    /* ★ r39-P0: 启动匹配商品数并发池 — 只对当前页未 populate 的行, 翻页换页自行补
+       ★ feat/scroll-mode: 滚动模式渲染全量, 匹配池只打前 50 (老大红线「262 行逐行 ai-match 太贵」) */
+    sb2TalentsStartMatchCount(window._sb2TalentsScrollMode ? pageItems.slice(0, 50) : pageItems);
     sb2TalentsRefreshCollectBadge();
     _sb2TalentsLoaded = true;
   } catch (e) {
