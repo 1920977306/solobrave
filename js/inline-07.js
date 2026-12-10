@@ -2635,6 +2635,25 @@ function sb2TalentsRenderSide(){
   }
 }
 
+/* ★ feat/scroll-mode: 分页条在滚动模式下做「跳转定位」(全量已本地渲染, 跳页=滚到那段) */
+function sb2TalentsAvgRowH(){
+  var wrap = document.querySelector('.sb2-talents-table-wrap');
+  var n = document.querySelectorAll('#sb2TalentsTbody tr').length;
+  if (!wrap || !n) return 57;
+  return wrap.scrollHeight / n;
+}
+function sb2TalentsScrollToPage(p){
+  var wrap = document.querySelector('.sb2-talents-table-wrap');
+  if (!wrap) return;
+  var limit = window._sb2TalentsLimit || 12;
+  wrap.scrollTop = Math.max(0, (p - 1) * limit * sb2TalentsAvgRowH());
+}
+function sb2TalentsScrollRows(n){
+  var wrap = document.querySelector('.sb2-talents-table-wrap');
+  if (!wrap) return;
+  wrap.scrollTop += n * sb2TalentsAvgRowH();
+}
+
 /* ★ MVP1: 分页 < 1 2 3 … 37 > (offset/limit 真分页)
    ★ fix/sb2-talents-full-restore (commit 1): 分页符号 ← → 改 ‹ › (原型 line 600)
         之前: ASCII 半角左右箭头
@@ -2645,11 +2664,24 @@ function sb2TalentsRenderSide(){
 function sb2TalentsRenderPager(){
   var pager = document.getElementById('sb2TalentsPager');
   if (!pager) return;
-  /* ★ feat/scroll-mode: 滚动模式下整页已全渲——明示「已全部显示, 没有下一页」,
-     免得老大滚到底找不到下一页按钮以为坏了 */
+  /* ★ feat/scroll-mode: 滚动模式下整页已全渲——分页条保留作「跳转定位」(点页码=滚到那段),
+     并明示「已全部显示, 没有更多数据」, 免得老大滚到底找不到分页以为坏了 */
   if (window._sb2TalentsScrollMode){
-    pager.innerHTML = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 12px;'
-      + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示，没有下一页</span>';
+    var _slimit = _sb2TalentsLimit || 12;
+    var _stp = Math.max(1, Math.ceil(_sb2TalentsTotal / _slimit));
+    var _note = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 10px;'
+      + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
+    if (_stp <= 1){
+      pager.innerHTML = _note;
+      pager.style.display = '';
+      return;
+    }
+    var _sh = '<button title="向上 ' + _slimit + ' 行" onclick="sb2TalentsScrollRows(' + (-_slimit) + ')">‹</button>';
+    _sh += '<button onclick="sb2TalentsScrollToPage(1)">1</button>';
+    if (_stp > 2) _sh += '<span class="ellipsis">…</span>';
+    _sh += '<button onclick="sb2TalentsScrollToPage(' + _stp + ')">' + _stp + '</button>';
+    _sh += '<button title="向下 ' + _slimit + ' 行" onclick="sb2TalentsScrollRows(' + _slimit + ')">›</button>';
+    pager.innerHTML = _sh + _note;
     pager.style.display = '';
     return;
   }
