@@ -2645,10 +2645,12 @@ function sb2TalentsRenderSide(){
 function sb2TalentsRenderPager(){
   var pager = document.getElementById('sb2TalentsPager');
   if (!pager) return;
-  /* ★ feat/scroll-mode: 滚动模式下整页已全渲, 翻页器退场 */
+  /* ★ feat/scroll-mode: 滚动模式下整页已全渲——明示「已全部显示, 没有下一页」,
+     免得老大滚到底找不到下一页按钮以为坏了 */
   if (window._sb2TalentsScrollMode){
-    pager.innerHTML = '';
-    pager.style.display = 'none';
+    pager.innerHTML = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 12px;'
+      + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示，没有下一页</span>';
+    pager.style.display = '';
     return;
   }
   pager.style.display = '';
