@@ -3031,7 +3031,18 @@ function sb2TalentsRenderLocal(){
   window._sb2TalentsScrollMode = ((_sb2TalentsList || []).length > 0
     && (_sb2TalentsList.length <= 800));
   var _scrollWrap = document.querySelector('.sb2-talents-table-wrap');
-  if (_scrollWrap) _scrollWrap.style.overflowY = window._sb2TalentsScrollMode ? 'auto' : '';
+  if (_scrollWrap){
+    if (window._sb2TalentsScrollMode){
+      /* 祖先不设高, 不设 maxHeight 会被 257 行撑开 → 必须显式钳回视口剩余高度 */
+      var _top = _scrollWrap.getBoundingClientRect().top;
+      var _maxH = Math.max(320, window.innerHeight - _top - 16);
+      _scrollWrap.style.maxHeight = _maxH + 'px';
+      _scrollWrap.style.overflowY = 'auto';
+    } else {
+      _scrollWrap.style.maxHeight = '';
+      _scrollWrap.style.overflowY = '';
+    }
+  }
   sb2TalentsUpdateHeroTitle();
   var heroSub = document.getElementById('sb2TalentsHeroSub');
   if (heroSub) {
