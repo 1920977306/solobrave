@@ -2991,6 +2991,31 @@ function sb2TalentsPageItems(){
 }
 /* 本地重渲: 翻页/筛选/删除后走这里, 不打接口 */
 function sb2TalentsRenderLocal(){
+  /* ★ feat/wheel-paging (老大 12-10 拍桌「无法滑动」): 列表滚轮=翻页。
+     达人库表格是 fit-in 定高+本地分页, 内容不溢出 → 滚轮本来什么都滚不动。
+     现在滚轮在表格上滚动时直接翻页(下滚=下一页, 上滚=上一页), 有节流防抖。 */
+  (function _bindWheelPaging(){
+    var wrap = document.querySelector('.sb2-talents-table-wrap');
+    if (!wrap || wrap._wheelPagingBound) return;
+    wrap._wheelPagingBound = true;
+    var acc = 0, lock = false;
+    wrap.addEventListener('wheel', function(e){
+      var limit = window._sb2TalentsLimit || 12;
+      var totalPages = Math.max(1, Math.ceil((window._sb2TalentsTotal || 0) / limit));
+      if (totalPages <= 1) return;  /* 单页无可翻, 滚轮交还页面 */
+      e.preventDefault();
+      if (lock) return;
+      acc += (e.deltaY || 0);
+      if (Math.abs(acc) < 30) return;
+      var dir = acc > 0 ? 1 : -1;
+      acc = 0;
+      var p = (window._sb2TalentsPage || 1) + dir;
+      if (p < 1 || p > totalPages) return;
+      lock = true;
+      setTimeout(function(){ lock = false; }, 300);
+      if (typeof sb2TalentsGoPage === 'function') sb2TalentsGoPage(p);
+    }, { passive: false });
+  })();
   sb2TalentsUpdateHeroTitle();
   var heroSub = document.getElementById('sb2TalentsHeroSub');
   if (heroSub) {
