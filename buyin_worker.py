@@ -6050,8 +6050,17 @@ def _watchdog_reset():
     log('[Watchdog] 停批已复位')
 
 
+_WATCHDOG_TIMED_OUT = set()   # 已判超时的 cid：body 被 pkill 解阻收尾时不得覆盖看门狗原因
+_WATCHDOG_REASONS = {}         # cid → 看门狗超时原因（wrapper finally 重写用）
+
+
 def _run_collect_impl(row):
-    """看门狗监督器：采集体进单线程池执行，硬超时即杀浏览器进程、标 failed、放行下一单。"""
+    """看门狗监督器（v2 2026-12-10 live 修正）：采集体【仍在浏览器线程】执行——
+    playwright sync API 有线程亲和性，跨线程调用轻则 "Cannot switch to a
+    different thread"（12-10 20:05 实锤：离线程跑体，首单即炸），重则 CDP 调用
+    永久挂起把监督器一起拖死（同晚 20:05 吉他妈妈单卡 25 分钟、监督器无响应）。
+    v2 架构：旁路监督线程守超时（Event.wait 自带超时，绝不被体拖死），超时后
+    pkill chromium 让卡死的体抛 TargetClosed 解阻，原因以看门狗为准。"""
     global _watchdog_consecutive, _watchdog_stop_batch
     cid = row['id']
     with _WATCHDOG_LOCK:
@@ -6065,28 +6074,70 @@ def _run_collect_impl(row):
             except Exception as e:
                 log(f'[Watchdog] {cid} 停批拦截回写失败: {e}')
             return
-    future = _watchdog_executor().submit(_collect_body, row)
+    done_ev = threading.Event()
+    _watchdog_executor().submit(_watchdog_supervise, cid, done_ev)
     try:
-        future.result(timeout=WATCHDOG_TIMEOUT)
+        _collect_body(row)
+    finally:
+        done_ev.set()
         with _WATCHDOG_LOCK:
-            _watchdog_consecutive = 0
-    except concurrent.futures.TimeoutError:
-        shot = _watchdog_screenshot(cid)
-        _watchdog_kill_browser()
-        with _WATCHDOG_LOCK:
-            _watchdog_consecutive += 1
-            consec = _watchdog_consecutive
-            if consec >= WATCHDOG_MAX_CONSECUTIVE:
-                _watchdog_stop_batch = True
-        reason = f'看门狗超时{WATCHDOG_TIMEOUT}s；超时瞬间截图: {shot or "（浏览器无响应，未截到）"}'
-        log(f'[Watchdog] {cid} {reason}（连续第 {consec} 单）')
-        _job_set(cid, status='failed', error=reason)
-        try:
-            api('POST', f'/api/talent-collects/{cid}', {'status': 'failed', 'error': reason[:400]})
-        except Exception as e:
-            log(f'[Watchdog] {cid} 超时 failed 回写失败: {e}')
+            timed_out = cid in _WATCHDOG_TIMED_OUT
+            reason = _WATCHDOG_REASONS.pop(cid, '')
+            _WATCHDOG_TIMED_OUT.discard(cid)
+        if timed_out:
+            # body 被 pkill 解阻后自己的异常收尾（TargetClosed 等）可能已覆盖状态——
+            # 以看门狗原因为准重写一次（含超时截图路径，现场证据不丢）
+            _job_set(cid, status='failed', error=reason)
+            try:
+                api('POST', f'/api/talent-collects/{cid}', {'status': 'failed', 'error': reason[:400]})
+            except Exception:
+                pass
+        else:
+            with _WATCHDOG_LOCK:
+                _watchdog_consecutive = 0
+
+
+def _watchdog_supervise(cid, done_ev):
+    """旁路监督线程：done_ev 超时未置位 ⇒ 判该单僵死。
+
+    每一步都被裹在限时/try 里——12-10 教训：监督器自身任何一步挂死 =
+    整个浏览器线程陪葬（queue_loop 就死在 _run_collect_impl 里）。"""
+    global _watchdog_consecutive, _watchdog_stop_batch
+    if done_ev.wait(WATCHDOG_TIMEOUT):
+        return  # 体正常完成（含异常完成），无事发生
+    # ── 超时 ──
+    shot = ''
+    st = threading.Thread(target=_shot_worker, args=(cid,), daemon=True)
+    st.start()
+    st.join(12)  # join 硬顶：截图线程绝不允许拖死监督器（8s playwright timeout + 余量）
+    shot = _SHOT_RESULT.pop(cid, '')
+    _watchdog_kill_browser()   # pkill TERM：卡死的 CDP 调用随即抛错，体在浏览器线程解阻
+    with _WATCHDOG_LOCK:
+        _watchdog_consecutive += 1
+        consec = _watchdog_consecutive
         if consec >= WATCHDOG_MAX_CONSECUTIVE:
-            log(f'[Watchdog] ★ 连续{consec}单超时——停批报警，不再承接新单，等待 /watchdog-reset')
+            _watchdog_stop_batch = True
+    reason = f'看门狗超时{WATCHDOG_TIMEOUT}s；超时瞬间截图: {shot or "（浏览器无响应，未截到）"}'
+    with _WATCHDOG_LOCK:
+        _WATCHDOG_TIMED_OUT.add(cid)
+        _WATCHDOG_REASONS[cid] = reason
+    log(f'[Watchdog] {cid} {reason}（连续第 {consec} 单）')
+    _job_set(cid, status='failed', error=reason)
+    try:
+        api('POST', f'/api/talent-collects/{cid}', {'status': 'failed', 'error': reason[:400]})
+    except Exception as e:
+        log(f'[Watchdog] {cid} 超时 failed 回写失败: {e}')
+    if consec >= WATCHDOG_MAX_CONSECUTIVE:
+        log(f'[Watchdog] ★ 连续{consec}单超时——停批报警，不再承接新单，等待 /watchdog-reset')
+
+
+_SHOT_RESULT = {}
+
+
+def _shot_worker(cid):
+    """截图搬运工（独立线程，监督器 join 限时）——playwright 对象属浏览器线程，
+    跨线程截图大多抛 "Cannot switch"，属预期，失败即空串。"""
+    _SHOT_RESULT[cid] = _watchdog_screenshot(cid)
 
 
 def _collect_body(row):
