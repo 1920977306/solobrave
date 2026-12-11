@@ -6037,13 +6037,15 @@ def _assert_collect_page_safe(page):
 
 # ── 采集看门狗（老大 2026-12-09 指令：先修管道再重跑）──
 # 僵死实测：2026-12-09 嘉鹅单 18:31 启动后 ≥18min 零输出，状态位三矛盾，无看门狗时整队空等。
-WATCHDOG_TIMEOUT = 300            # 单单硬超时（秒）：超时杀该单浏览器进程、标 failed、继续下一单
+WATCHDOG_TIMEOUT = int(os.environ.get('BUYIN_WATCHDOG_TIMEOUT', 300))
+# 单单硬超时（秒）：超时杀该单浏览器进程、标 failed、继续下一单。
+# env 只用于破坏性验证（dq_301d6779cc58 超时必杀取证），生产常驻必须 300。
 WATCHDOG_MAX_CONSECUTIVE = 3      # 连续 3 单超时 → 停批报警，等人工复位
 WATCHDOG_SHOT_DIR = PROD_DIR / 'data' / 'buyin_browser' / 'archives'
 _watchdog_consecutive = 0
 _watchdog_stop_batch = False
 _WATCHDOG_LOCK = threading.Lock()
-_WATCHDOG_EXECUTOR = None         # 惰性单线程池：承载采集体，监督器守超时
+_WATCHDOG_EXECUTOR = None         # 惰性单线程池：只载【监督器】；采集体在浏览器线程执行（v2，6046行旧注释有误已更正）
 
 
 def _watchdog_executor():
