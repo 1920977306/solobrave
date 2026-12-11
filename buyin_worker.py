@@ -6362,8 +6362,37 @@ def _safe_fail(cid, err):
         log(f'[Job] {cid} 回写 failed 也失败了: {e}')
 
 
+def _orphan_reset_sweep():
+    """孤儿单复位（§235 backlog 落地，老大「不漏单」验收条）。
+
+    queue_loop 只扫 status='pending'——重启后残留 'collecting' 的行永远不会被
+    重扫（12-10 吉他妈妈实锤：卡死 25 分钟 + 进程重启，靠人工 UPDATE 才救回）。
+    启动时把「本进程启动之前遗留的 collecting 行」复位为 pending + 留痕，
+    交给正常轮询拾起。只认启动前遗留——本进程自己 claim 的行 created_at 更晚；
+    看门狗超时路径自己负责写 failed，不与此竞态。
+    """
+    try:
+        now_ms = int(time.time() * 1000)
+        conn = sqlite3.connect(str(DB_PATH), timeout=10)
+        cur = conn.execute(
+            "UPDATE talent_collects SET status='pending', "
+            "error='[orphan-reset] 进程重启遗留的collecting行,启动时自动复位' "
+            "WHERE status='collecting' AND created_at < ?",
+            (now_ms,))
+        conn.commit()
+        n = cur.rowcount
+        conn.close()
+        if n:
+            log(f'[Queue] 孤儿复位 {n} 行（启动遗留 collecting → pending）')
+        return n
+    except Exception as e:
+        log(f'[Queue] 孤儿复位异常（不阻塞轮询）: {e}')
+        return 0
+
+
 def queue_loop():
     log('[Queue] 轮询启动')
+    _orphan_reset_sweep()
     while not _running.is_set():
         try:
             pending = db_pending()
