@@ -2645,6 +2645,13 @@ function sb2TalentsAvgRowH(){
 function sb2TalentsScrollToPage(p){
   var wrap = document.querySelector('.sb2-talents-table-wrap');
   if (!wrap) return;
+  /* 滚动模式: 一页 = 一屏 (跟吸底翻页条同口径, 老大 12-12「那一页是多少个达人」) */
+  if (window._sb2TalentsScrollMode){
+    var rowH = sb2TalentsAvgRowH();
+    var visRows = Math.max(1, Math.floor(wrap.clientHeight / rowH));
+    wrap.scrollTop = Math.max(0, (p - 1) * visRows * rowH);
+    return;
+  }
   var limit = window._sb2TalentsLimit || 12;
   wrap.scrollTop = Math.max(0, (p - 1) * limit * sb2TalentsAvgRowH());
 }
@@ -2667,24 +2674,28 @@ function sb2TalentsRenderPager(){
   /* ★ feat/scroll-mode: 滚动模式下整页已全渲——分页条保留作「跳转定位」(点页码=滚到那段),
      并明示「已全部显示, 没有更多数据」, 免得老大滚到底找不到分页以为坏了 */
   if (window._sb2TalentsScrollMode){
-    var _slimit = _sb2TalentsLimit || 12;
-    var _stp = Math.max(1, Math.ceil(_sb2TalentsTotal / _slimit));
     /* ★ feat/pager-antd (老大 12-12 01:4x「做的很烂, 去看别人怎么做的」):
        对齐知识库 _sb2KbBuildPager (24 轮打磨, AntD/Element 标准): ‹ › + 页码窗(首/尾/当前±1/省略号)
        + 当前页 ink 高亮 + 边界禁用; 「当前页」由滚动位置推导——滚动即翻页, 页码跟着走;
-       翻页条 sticky 吸在滚动容器底部 (老大 12-12 批注: footer 底缘他根本看不见) */
+       翻页条 sticky 吸在滚动容器底部 (老大 12-12 批注: footer 底缘他根本看不见)
+       ★ feat/one-screen-page (老大 12-12 02:0x「那一页是多少个达人? 滑动得有个底」):
+       一页 = 满满一屏 (按可视行数切段, 不再用分页 fit 行数); 列表末尾挂终点线「—— 到底啦 ——」 */
     var _wrap = document.querySelector('.sb2-talents-table-wrap');
     var _sticky = document.getElementById('sb2TalentsStickyPager');
-    if (_wrap && _stp > 1){
-      if (!_sticky){
-        _sticky = document.createElement('div');
-        _sticky.id = 'sb2TalentsStickyPager';
-        _sticky.className = 'sb2-talents-pager';
-        _sticky.style.cssText = 'position:sticky;bottom:0;background:var(--sb2-bg,#fff);'
-          + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;'
-          + 'justify-content:flex-end;flex-wrap:wrap;row-gap:6px;box-shadow:0 -2px 6px rgba(0,0,0,.04);';
-        _wrap.appendChild(_sticky);
-        /* 滚动即翻页: 节流 120ms 重渲翻页条 (只重渲这一条, 不动表格) */
+    if (_wrap){
+      var _rowH = sb2TalentsAvgRowH();
+      var _visRows = Math.max(1, Math.floor(_wrap.clientHeight / _rowH));  /* 一屏行数 = 一页 */
+      var _stp = Math.max(1, Math.ceil(_sb2TalentsTotal / _visRows));
+      if (_stp > 1){
+        if (!_sticky){
+          _sticky = document.createElement('div');
+          _sticky.id = 'sb2TalentsStickyPager';
+          _sticky.className = 'sb2-talents-pager';
+          _sticky.style.cssText = 'position:sticky;bottom:0;background:var(--sb2-bg,#fff);'
+            + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;'
+            + 'justify-content:flex-end;flex-wrap:wrap;row-gap:6px;box-shadow:0 -2px 6px rgba(0,0,0,.04);';
+          _wrap.appendChild(_sticky);
+          /* 滚动即翻页: 节流 120ms 重渲翻页条 (只重渲这一条, 不动表格) */
         if (!_wrap._stickyPagerBound){
           _wrap._stickyPagerBound = true;
           var _st = null;
@@ -2698,10 +2709,20 @@ function sb2TalentsRenderPager(){
           });
         }
       }
-      var _segH = Math.max(1, _slimit * sb2TalentsAvgRowH());
+      var _segH = Math.max(1, _visRows * _rowH);
       var _cur = Math.min(_stp, Math.max(1, Math.floor((_wrap.scrollTop || 0) / _segH) + 1));
       /* 贴底吸附: 末段不足整页, 滑到底即算最后一页 (否则倒数第二段高亮、› 永不禁用) */
       if (_wrap.scrollTop >= _wrap.scrollHeight - _wrap.clientHeight - 4) _cur = _stp;
+      /* 终点线: 滑到底能看到「到底啦」——老大 12-12「滑动是不是得有个底」 */
+      var _end = document.getElementById('sb2TalentsEndMark');
+      if (!_end){
+        _end = document.createElement('div');
+        _end.id = 'sb2TalentsEndMark';
+        _end.style.cssText = 'text-align:center;padding:20px 0 16px;'
+          + 'color:var(--sb2-t3,#8a8f99);font:400 12px/1 "PingFang SC",sans-serif;';
+        _wrap.insertBefore(_end, _sticky);
+      }
+      _end.textContent = '—— 到底啦 · 共 ' + _sb2TalentsTotal + ' 条 · 没有更多达人了 ——';
       var _pages = [];
       if (_stp <= 7){
         for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
@@ -2718,7 +2739,8 @@ function sb2TalentsRenderPager(){
         });
       }
       var _sh = '<span class="sb2-talents-all-shown" style="margin-right:auto;padding:6px 10px;'
-        + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
+        + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal
+        + ' 条 · 一页一屏约 ' + _visRows + ' 人 · 已全部显示</span>';
       _sh += '<button' + (_cur <= 1 ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur - 1) + ')" aria-label="上一页">‹</button>';
       _pages.forEach(function(x){
         if (x === '…'){
@@ -2733,16 +2755,21 @@ function sb2TalentsRenderPager(){
       pager.style.display = 'none';
       return;
     }
-    /* 单页 / 滚动容器不在: 摘掉吸底条, 退回 footer 显示条数 */
+    /* 单页: 摘掉吸底条与终点线, 退回 footer 显示条数 */
     if (_sticky) _sticky.remove();
+    var _end2 = document.getElementById('sb2TalentsEndMark');
+    if (_end2) _end2.remove();
     pager.innerHTML = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 10px;'
       + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
     pager.style.display = '';
     return;
   }
-  /* 回到真分页模式 (>800 行): 同步摘掉吸底条, 只留 footer 翻页 */
+  }
+  /* 回到真分页模式 (>800 行): 同步摘掉吸底条与终点线, 只留 footer 翻页 */
   var _staleSticky = document.getElementById('sb2TalentsStickyPager');
   if (_staleSticky) _staleSticky.remove();
+  var _staleEnd = document.getElementById('sb2TalentsEndMark');
+  if (_staleEnd) _staleEnd.remove();
   pager.style.display = '';
   var total = _sb2TalentsTotal;
   var page = _sb2TalentsPage;
