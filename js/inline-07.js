@@ -2653,13 +2653,6 @@ function sb2TalentsScrollRows(n){
   if (!wrap) return;
   wrap.scrollTop += n * sb2TalentsAvgRowH();
 }
-/* ★ feat/pager-sticky (老大 12-12 批注「你告诉我在哪，可以点击下页的地方」):
-   「下一页」= 在滚动容器里往下翻一屏 (贴近老大心智: 滑到底再点下一页) */
-function sb2TalentsScrollView(dir){
-  var wrap = document.querySelector('.sb2-talents-table-wrap');
-  if (!wrap) return;
-  wrap.scrollTop += dir * Math.max(120, wrap.clientHeight - 24);
-}
 
 /* ★ MVP1: 分页 < 1 2 3 … 37 > (offset/limit 真分页)
    ★ fix/sb2-talents-full-restore (commit 1): 分页符号 ← → 改 ‹ › (原型 line 600)
@@ -2676,10 +2669,10 @@ function sb2TalentsRenderPager(){
   if (window._sb2TalentsScrollMode){
     var _slimit = _sb2TalentsLimit || 12;
     var _stp = Math.max(1, Math.ceil(_sb2TalentsTotal / _slimit));
-    var _note = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 10px;'
-      + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
-    /* ★ feat/pager-sticky: 翻页条从 footer(视口最底缘, 老大截图里根本不在画面内)搬进
-       滚动容器做 sticky 吸底 — 滚到哪都看得见「上一页/下一页」; 符号 ‹ › 换成文字按钮 */
+    /* ★ feat/pager-antd (老大 12-12 01:4x「做的很烂, 去看别人怎么做的」):
+       对齐知识库 _sb2KbBuildPager (24 轮打磨, AntD/Element 标准): ‹ › + 页码窗(首/尾/当前±1/省略号)
+       + 当前页 ink 高亮 + 边界禁用; 「当前页」由滚动位置推导——滚动即翻页, 页码跟着走;
+       翻页条 sticky 吸在滚动容器底部 (老大 12-12 批注: footer 底缘他根本看不见) */
     var _wrap = document.querySelector('.sb2-talents-table-wrap');
     var _sticky = document.getElementById('sb2TalentsStickyPager');
     if (_wrap && _stp > 1){
@@ -2687,23 +2680,61 @@ function sb2TalentsRenderPager(){
         _sticky = document.createElement('div');
         _sticky.id = 'sb2TalentsStickyPager';
         _sticky.className = 'sb2-talents-pager';
-        _sticky.style.cssText = 'position:sticky;bottom:0;background:#fff;'
-          + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;';
+        _sticky.style.cssText = 'position:sticky;bottom:0;background:var(--sb2-bg,#fff);'
+          + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;'
+          + 'justify-content:flex-end;flex-wrap:wrap;row-gap:6px;box-shadow:0 -2px 6px rgba(0,0,0,.04);';
         _wrap.appendChild(_sticky);
+        /* 滚动即翻页: 节流 120ms 重渲翻页条 (只重渲这一条, 不动表格) */
+        if (!_wrap._stickyPagerBound){
+          _wrap._stickyPagerBound = true;
+          var _st = null;
+          _wrap.addEventListener('scroll', function(){
+            if (!window._sb2TalentsScrollMode) return;
+            if (_st) return;
+            _st = setTimeout(function(){
+              _st = null;
+              if (window._sb2TalentsScrollMode) sb2TalentsRenderPager();
+            }, 120);
+          });
+        }
       }
-      var _sh = '<button onclick="sb2TalentsScrollView(-1)">上一页</button>';
-      _sh += '<button onclick="sb2TalentsScrollToPage(1)">1</button>';
-      if (_stp > 2) _sh += '<span class="ellipsis">…</span>';
-      _sh += '<button onclick="sb2TalentsScrollToPage(' + _stp + ')">' + _stp + '</button>';
-      _sh += '<button onclick="sb2TalentsScrollView(1)">下一页</button>';
-      _sticky.innerHTML = _sh + _note;
+      var _segH = Math.max(1, _slimit * sb2TalentsAvgRowH());
+      var _cur = Math.min(_stp, Math.max(1, Math.floor((_wrap.scrollTop || 0) / _segH) + 1));
+      var _pages = [];
+      if (_stp <= 7){
+        for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
+      } else {
+        var _set = {};
+        [1, _stp, _cur - 1, _cur, _cur + 1].forEach(function(p){
+          if (p >= 1 && p <= _stp) _set[p] = true;
+        });
+        var _prev = 0;
+        Object.keys(_set).map(Number).sort(function(a, b){ return a - b; }).forEach(function(p){
+          if (_prev && p - _prev > 1) _pages.push('…');
+          _pages.push(p);
+          _prev = p;
+        });
+      }
+      var _sh = '<span class="sb2-talents-all-shown" style="margin-right:auto;padding:6px 10px;'
+        + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
+      _sh += '<button' + (_cur <= 1 ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur - 1) + ')" aria-label="上一页">‹</button>';
+      _pages.forEach(function(x){
+        if (x === '…'){
+          _sh += '<span class="ellipsis">…</span>';
+        } else {
+          _sh += '<button class="' + (x === _cur ? 'active' : '') + '" onclick="sb2TalentsScrollToPage(' + x + ')">' + x + '</button>';
+        }
+      });
+      _sh += '<button' + (_cur >= _stp ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur + 1) + ')" aria-label="下一页">›</button>';
+      _sticky.innerHTML = _sh;
       _sticky.style.display = '';
       pager.style.display = 'none';
       return;
     }
     /* 单页 / 滚动容器不在: 摘掉吸底条, 退回 footer 显示条数 */
     if (_sticky) _sticky.remove();
-    pager.innerHTML = _note;
+    pager.innerHTML = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 10px;'
+      + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
     pager.style.display = '';
     return;
   }
