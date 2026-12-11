@@ -2647,9 +2647,7 @@ function sb2TalentsScrollToPage(p){
   if (!wrap) return;
   /* 滚动模式: 一页 = 一屏 (跟吸底翻页条同口径, 老大 12-12「那一页是多少个达人」) */
   if (window._sb2TalentsScrollMode){
-    var rowH = sb2TalentsAvgRowH();
-    var visRows = Math.max(1, Math.floor(wrap.clientHeight / rowH));
-    wrap.scrollTop = Math.max(0, (p - 1) * visRows * rowH);
+    wrap.scrollTop = Math.max(0, (p - 1) * wrap.clientHeight);
     return;
   }
   var limit = window._sb2TalentsLimit || 12;
@@ -2683,9 +2681,10 @@ function sb2TalentsRenderPager(){
     var _wrap = document.querySelector('.sb2-talents-table-wrap');
     var _sticky = document.getElementById('sb2TalentsStickyPager');
     if (_wrap){
-      var _rowH = sb2TalentsAvgRowH();
-      var _visRows = Math.max(1, Math.floor(_wrap.clientHeight / _rowH));  /* 一屏行数 = 一页 */
-      var _stp = Math.max(1, Math.ceil(_sb2TalentsTotal / _visRows));
+      /* ★ 一页 = 一屏像素: 行高参差(64~98px), 按行数切会「说的 6 人, 看见的 9 行」;
+         直接用滚动口径切段——点页码滚过整数屏, 跟你滑动手感完全同拍 */
+      var _scrH = Math.max(1, _wrap.scrollHeight - _wrap.clientHeight);
+      var _stp = Math.max(1, Math.ceil(_scrH / _wrap.clientHeight) + 1);
       if (_stp > 1){
         if (!_sticky){
           _sticky = document.createElement('div');
@@ -2709,9 +2708,9 @@ function sb2TalentsRenderPager(){
           });
         }
       }
-      var _segH = Math.max(1, _visRows * _rowH);
+      var _segH = Math.max(1, _wrap.clientHeight);  /* 一段 = 一屏 */
       var _cur = Math.min(_stp, Math.max(1, Math.floor((_wrap.scrollTop || 0) / _segH) + 1));
-      /* 贴底吸附: 末段不足整页, 滑到底即算最后一页 (否则倒数第二段高亮、› 永不禁用) */
+      /* 贴底吸附: 末段不足整屏, 滑到底即算最后一页 (否则倒数第二段高亮、› 永不禁用) */
       if (_wrap.scrollTop >= _wrap.scrollHeight - _wrap.clientHeight - 4) _cur = _stp;
       /* 终点线: 滑到底能看到「到底啦」——老大 12-12「滑动是不是得有个底」 */
       var _end = document.getElementById('sb2TalentsEndMark');
@@ -2740,7 +2739,7 @@ function sb2TalentsRenderPager(){
       }
       var _sh = '<span class="sb2-talents-all-shown" style="margin-right:auto;padding:6px 10px;'
         + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal
-        + ' 条 · 一页一屏约 ' + _visRows + ' 人 · 已全部显示</span>';
+        + ' 条 · 一页一屏 · 已全部显示</span>';
       _sh += '<button' + (_cur <= 1 ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur - 1) + ')" aria-label="上一页">‹</button>';
       _pages.forEach(function(x){
         if (x === '…'){
