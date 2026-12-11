@@ -2661,7 +2661,7 @@ function sb2TalentsSetScrollPageSize(v){
   window._sb2TalentsScrollCur = 1;
   var wrap = document.querySelector('.sb2-talents-table-wrap');
   if (wrap) wrap.scrollTop = 0;
-  sb2TalentsRenderPager();
+  sb2TalentsRenderLocal();
 }
 function sb2TalentsScrollRows(n){
   var wrap = document.querySelector('.sb2-talents-table-wrap');
