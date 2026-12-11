@@ -14354,3 +14354,11 @@ launch 加超时+失败标记 job failed 不挂死。
 - **★ 验证中抓到的改进点——孤儿单不自动复位**：`queue_loop`（`buyin_worker.py` `db_pending()`）只扫 `status='pending'`，重启后残留 `status='collecting'` 的孤儿行**永远不会被重扫**（本次吉他妈妈是我手动 `UPDATE ... SET status='pending'` 才拾起）。**backlog 规格**：worker 启动时（`_browser_loop` 入口或 queue_loop 首轮）把「`status='collecting'` 且 `created_at` 早于本次进程启动时间」的行自动复位为 `pending` 并留痕 error 字段（一行 SQL + 一条日志）；注意复位时机必须在浏览器线程起来之前、且不能与 watchdog 超时收尾竞态（超时路径自己负责写 failed，复位只认「进程启动前遗留」）。谁领单谁先读本节。
 - **环境备注**：GitHub 推送当晚 SSL 超时一次（12-09 瘫病复发），几分钟后自愈，`1a3d74c` 已确认上 origin/main。
 - **identity 语义重申**：`/health` 的 `identity` 只在 `_refresh_browser_state()` 路径刷新（job 边界 + 每 60s 空闲），**闲置期间恒 'unknown' 不是故障**——`ready` 字段要求 `identity=='captain'`，值班/preflight 判断以 `browser_up`+`logged_in` 双绿为准（12-10 17:58 班即 identity unknown 跑完）。
+
+## §235 吸底翻页条 v2：对齐知识库 AntD 式（2026-12-12 01:5x，老大「做的很烂，去看别人怎么做的」，已闭环）
+
+- **v1（§234）被否**：文字按钮「上一页/下一页」+ 只有 1…43 两个跳转端点——老大判「很烂」。
+- **对标**：系统内知识库 `_sb2KbBuildPager`（24 轮批注打磨、Ant Design/Element 标准后台分页）：`‹ ›` + 页码窗（≤7 全显，否则首/尾/当前±1/省略号）+ 当前页 ink 高亮 + 边界禁用。达人库吸底条按同款重写。
+- **滚动即翻页**：「当前页」由滚动位置推导（scrollTop ÷ 每段行高），滚到哪页码窗跟到哪（scroll 监听 120ms 节流只重渲翻页条）；点页码/`‹`/`›` = 滚动到对应段；贴底吸附修 off-by-one（末段不足整页，滑到底即高亮最后一页、`›` 正确禁用）。
+- **commits**：`bb3be41`（AntD 式重写）+ `de60e59`（贴底吸附）+ `cca1304`（钉扎 `pagerlabel3a20261212`），均已推 origin/main。
+- **实测（老大标签页）**：待核实 257 行，顶部 `‹ 1 2 … 43 ›`（1 高亮）；点 2 → 滚动 + 2 高亮窗变 `1 2 3 … 43`；中段滚到 45% → `1 … 19 20 21 … 43`（20 高亮）；滑到底 → 43 高亮、`›` 禁用。
