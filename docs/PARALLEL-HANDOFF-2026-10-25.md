@@ -14344,3 +14344,13 @@ launch 加超时+失败标记 job failed 不挂死。
 - **修法（钉扎 `pagerlabel1a20261212`）**：滚动模式时翻页条**从 footer 搬进 `.sb2-talents-table-wrap` 做 `position:sticky;bottom:0` 吸底条**（白底+顶边框，复用 `.sb2-talents-pager` 按钮样式）——滚到哪都钉在列表底部看得见；符号 ‹ › 换**文字按钮「上一页」「下一页」**（= 滚动容器内翻一屏，新函数 `sb2TalentsScrollView(dir)`），保留 1 … 43 跳转定位；footer 翻页条滚动模式下隐藏，回分页模式（>800 行）自动摘除吸底条。
 - **验证**：node --check 过；老大标签页实测：sticky 条在位、「下一页」点击后 scrollTop 前进一屏、滚到底后 43 跳转/下一页继续可用。
 - **边界**：分页模式（>800 行）未动——老大当前数据量到不了；如以后要改，同款文字按钮换 ‹ ›。
+
+## §235 看门狗 v2 live 验证实录 + 孤儿单复位改进点（2026-12-10 20:2x–20:5x 事故+验证全程，2026-12-12 补档）
+
+- **v1 事故（12-10 20:03–20:16，live 实锤）**：5 单验证批次中失野晶瞬时竞态（`TargetClosedError`）+ 吉他妈妈单卡死 25 分钟。根因：v1 把 `_collect_body` 放进单线程池**离线程**执行，playwright sync API 线程亲和性被无视——轻则 `Cannot switch to a different thread`，重则 CDP 调用永久挂起，把监督器（`Event.wait` 前的截图步骤无超时保护）和浏览器线程一起拖死，queue_loop 从 20:16 起实质冻结（扫描日志照打、任务永不推进）。
+- **v2 修复（`1a3d74c`，测试 11/11 绿）**：采集体回浏览器线程（原语义），旁路监督线程 `Event.wait(timeout)` 守超时，超时后截图线程 `join(12)` 硬顶 + pkill TERM 解阻体；`_WATCHDOG_TIMED_OUT`/`_WATCHDOG_REASONS` 双标记保证体的异常收尾不覆盖看门狗原因。
+- **三锚验证全过**：① 零误杀——5 单全部自然 done，单耗时 3.4～4.4 分钟，全程零 Watchdog 行；② 超时零触发——正常单远够不着 5 分钟线；③ 三闸——批次内零拦截（5 个全是新达人，符合既定「只守已入库重采」语义）。
+- **最有说服力样本**：吉他妈妈（v1 下卡死 25 分钟的同一张单）在 v2 进程重跑 **3 分 36 秒干净 done** → `tal_sq_b0e6c7a8ee`。同单同机，「永久卡死→正常完成」。
+- **★ 验证中抓到的改进点——孤儿单不自动复位**：`queue_loop`（`buyin_worker.py` `db_pending()`）只扫 `status='pending'`，重启后残留 `status='collecting'` 的孤儿行**永远不会被重扫**（本次吉他妈妈是我手动 `UPDATE ... SET status='pending'` 才拾起）。**backlog 规格**：worker 启动时（`_browser_loop` 入口或 queue_loop 首轮）把「`status='collecting'` 且 `created_at` 早于本次进程启动时间」的行自动复位为 `pending` 并留痕 error 字段（一行 SQL + 一条日志）；注意复位时机必须在浏览器线程起来之前、且不能与 watchdog 超时收尾竞态（超时路径自己负责写 failed，复位只认「进程启动前遗留」）。谁领单谁先读本节。
+- **环境备注**：GitHub 推送当晚 SSL 超时一次（12-09 瘫病复发），几分钟后自愈，`1a3d74c` 已确认上 origin/main。
+- **identity 语义重申**：`/health` 的 `identity` 只在 `_refresh_browser_state()` 路径刷新（job 边界 + 每 60s 空闲），**闲置期间恒 'unknown' 不是故障**——`ready` 字段要求 `identity=='captain'`，值班/preflight 判断以 `browser_up`+`logged_in` 双绿为准（12-10 17:58 班即 identity unknown 跑完）。
