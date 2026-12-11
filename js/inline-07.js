@@ -2645,13 +2645,26 @@ function sb2TalentsAvgRowH(){
 function sb2TalentsScrollToPage(p){
   var wrap = document.querySelector('.sb2-talents-table-wrap');
   if (!wrap) return;
-  /* 滚动模式: 一页 = 一屏 (跟吸底翻页条同口径, 老大 12-12「那一页是多少个达人」) */
+  /* 滚动模式: 跳到第 p 段首行 (行索引口径, 跟页数选择器同口径) */
   if (window._sb2TalentsScrollMode){
-    wrap.scrollTop = Math.max(0, (p - 1) * wrap.clientHeight);
+    var step = window._sb2TalentsScrollPageSize || 50;
+    var rows = wrap.querySelectorAll('#sb2TalentsTbody tr');
+    var idx = Math.min(rows.length - 1, Math.max(0, (p - 1) * step));
+    var head = wrap.querySelector('thead');
+    var headH = head ? head.offsetHeight : 0;
+    var top = rows[idx].getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop;
+    wrap.scrollTop = Math.max(0, top - headH);
     return;
   }
   var limit = window._sb2TalentsLimit || 12;
   wrap.scrollTop = Math.max(0, (p - 1) * limit * sb2TalentsAvgRowH());
+}
+/* ★ feat/page-size: 每页条数切换 (AntD 「20 条/页」选择器) — 全部行已在 DOM, 切换零等待 */
+function sb2TalentsSetScrollPageSize(v){
+  window._sb2TalentsScrollPageSize = parseInt(v, 10) || 0;
+  var wrap = document.querySelector('.sb2-talents-table-wrap');
+  if (wrap) wrap.scrollTop = 0;
+  sb2TalentsRenderPager();
 }
 function sb2TalentsScrollRows(n){
   var wrap = document.querySelector('.sb2-talents-table-wrap');
@@ -2681,20 +2694,21 @@ function sb2TalentsRenderPager(){
     var _wrap = document.querySelector('.sb2-talents-table-wrap');
     var _sticky = document.getElementById('sb2TalentsStickyPager');
     if (_wrap){
-      /* ★ 一页 = 一屏像素: 行高参差(64~98px), 按行数切会「说的 6 人, 看见的 9 行」;
-         直接用滚动口径切段——点页码滚过整数屏, 跟你滑动手感完全同拍 */
-      var _scrH = Math.max(1, _wrap.scrollHeight - _wrap.clientHeight);
-      var _stp = Math.max(1, Math.ceil(_scrH / _wrap.clientHeight) + 1);
-      if (_stp > 1){
-        if (!_sticky){
-          _sticky = document.createElement('div');
-          _sticky.id = 'sb2TalentsStickyPager';
-          _sticky.className = 'sb2-talents-pager';
-          _sticky.style.cssText = 'position:sticky;bottom:0;background:var(--sb2-bg,#fff);'
-            + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;'
-            + 'justify-content:flex-end;flex-wrap:wrap;row-gap:6px;box-shadow:0 -2px 6px rgba(0,0,0,.04);';
-          _wrap.appendChild(_sticky);
-          /* 滚动即翻页: 节流 120ms 重渲翻页条 (只重渲这一条, 不动表格) */
+      /* ★ feat/page-size (老大 12-12 02:1x「41 个是不是太多了」): AntD/Element 标准解法——
+         每页条数可选(20/50/100/全部), 默认 50 ⇒ 257 人 = 6 页; 全部行已在 DOM, 翻页=滚动跳转零等待;
+         「当前页」按首个可见行所在段推导 (行高参差, 像素/行数口径都弃了) */
+      var _rowStep = window._sb2TalentsScrollPageSize || 50;
+      var _stp = _rowStep > 0 ? Math.max(1, Math.ceil(_sb2TalentsTotal / _rowStep)) : 1;
+      /* 吸底条常驻 (连单页也留——页数选择器不能丢) */
+      if (!_sticky){
+        _sticky = document.createElement('div');
+        _sticky.id = 'sb2TalentsStickyPager';
+        _sticky.className = 'sb2-talents-pager';
+        _sticky.style.cssText = 'position:sticky;bottom:0;background:var(--sb2-bg,#fff);'
+          + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;'
+          + 'justify-content:flex-end;flex-wrap:wrap;row-gap:6px;box-shadow:0 -2px 6px rgba(0,0,0,.04);';
+        _wrap.appendChild(_sticky);
+        /* 滚动即翻页: 节流 120ms 重渲翻页条 (只重渲这一条, 不动表格) */
         if (!_wrap._stickyPagerBound){
           _wrap._stickyPagerBound = true;
           var _st = null;
@@ -2708,10 +2722,6 @@ function sb2TalentsRenderPager(){
           });
         }
       }
-      var _segH = Math.max(1, _wrap.clientHeight);  /* 一段 = 一屏 */
-      var _cur = Math.min(_stp, Math.max(1, Math.floor((_wrap.scrollTop || 0) / _segH) + 1));
-      /* 贴底吸附: 末段不足整屏, 滑到底即算最后一页 (否则倒数第二段高亮、› 永不禁用) */
-      if (_wrap.scrollTop >= _wrap.scrollHeight - _wrap.clientHeight - 4) _cur = _stp;
       /* 终点线: 滑到底能看到「到底啦」——老大 12-12「滑动是不是得有个底」 */
       var _end = document.getElementById('sb2TalentsEndMark');
       if (!_end){
@@ -2722,39 +2732,63 @@ function sb2TalentsRenderPager(){
         _wrap.insertBefore(_end, _sticky);
       }
       _end.textContent = '—— 到底啦 · 共 ' + _sb2TalentsTotal + ' 条 · 没有更多达人了 ——';
-      var _pages = [];
-      if (_stp <= 7){
-        for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
-      } else {
-        var _set = {};
-        [1, _stp, _cur - 1, _cur, _cur + 1].forEach(function(p){
-          if (p >= 1 && p <= _stp) _set[p] = true;
-        });
-        var _prev = 0;
-        Object.keys(_set).map(Number).sort(function(a, b){ return a - b; }).forEach(function(p){
-          if (_prev && p - _prev > 1) _pages.push('…');
-          _pages.push(p);
-          _prev = p;
-        });
-      }
-      var _sh = '<span class="sb2-talents-all-shown" style="margin-right:auto;padding:6px 10px;'
-        + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal
-        + ' 条 · 一页一屏 · 已全部显示</span>';
-      _sh += '<button' + (_cur <= 1 ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur - 1) + ')" aria-label="上一页">‹</button>';
-      _pages.forEach(function(x){
-        if (x === '…'){
-          _sh += '<span class="ellipsis">…</span>';
-        } else {
-          _sh += '<button class="' + (x === _cur ? 'active' : '') + '" onclick="sb2TalentsScrollToPage(' + x + ')">' + x + '</button>';
+      /* 每页条数选择器 (AntD 「20 条/页」同款) */
+      var _sh = '<span style="margin-right:auto;display:flex;align-items:center;gap:8px;'
+        + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal + ' 条 · 已全部加载'
+        + '<select onchange="sb2TalentsSetScrollPageSize(this.value)" title="每页条数" style="'
+        + 'height:26px;border:1px solid var(--sb2-border,#e5e7eb);border-radius:var(--sb2-r-sm,6px);'
+        + 'background:var(--sb2-s1,#f5f6f8);color:var(--sb2-t1,#222);font:500 12px/1 "PingFang SC",sans-serif;'
+        + 'padding:0 6px;cursor:pointer;">'
+        + '<option value="20"' + (_rowStep === 20 ? ' selected' : '') + '>20 条/页</option>'
+        + '<option value="50"' + (_rowStep === 50 ? ' selected' : '') + '>50 条/页</option>'
+        + '<option value="100"' + (_rowStep === 100 ? ' selected' : '') + '>100 条/页</option>'
+        + '<option value="0"' + (_rowStep === 0 ? ' selected' : '') + '>全部</option>'
+        + '</select></span>';
+      if (_stp > 1){
+        /* 当前页 = 首个可见行所在段 (行索引口径, 行高参差不再碍事) */
+        var _rows = _wrap.querySelectorAll('#sb2TalentsTbody tr');
+        var _headH = (_wrap.querySelector('thead') || {offsetHeight: 0}).offsetHeight;
+        var _viewTop = _wrap.getBoundingClientRect().top + _headH;
+        var _lo = 0, _hi = _rows.length - 1, _first = 0;
+        while (_lo <= _hi){
+          var _mid = (_lo + _hi) >> 1;
+          if (_rows[_mid].getBoundingClientRect().top <= _viewTop){ _first = _mid; _lo = _mid + 1; }
+          else _hi = _mid - 1;
         }
-      });
-      _sh += '<button' + (_cur >= _stp ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur + 1) + ')" aria-label="下一页">›</button>';
+        var _cur = Math.min(_stp, Math.max(1, Math.floor(_first / _rowStep) + 1));
+        /* 贴底吸附: 滑到底即算最后一页 */
+        if (_wrap.scrollTop >= _wrap.scrollHeight - _wrap.clientHeight - 4) _cur = _stp;
+        var _pages = [];
+        if (_stp <= 7){
+          for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
+        } else {
+          var _set = {};
+          [1, _stp, _cur - 1, _cur, _cur + 1].forEach(function(p){
+            if (p >= 1 && p <= _stp) _set[p] = true;
+          });
+          var _prev = 0;
+          Object.keys(_set).map(Number).sort(function(a, b){ return a - b; }).forEach(function(p){
+            if (_prev && p - _prev > 1) _pages.push('…');
+            _pages.push(p);
+            _prev = p;
+          });
+        }
+        _sh += '<button' + (_cur <= 1 ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur - 1) + ')" aria-label="上一页">‹</button>';
+        _pages.forEach(function(x){
+          if (x === '…'){
+            _sh += '<span class="ellipsis">…</span>';
+          } else {
+            _sh += '<button class="' + (x === _cur ? 'active' : '') + '" onclick="sb2TalentsScrollToPage(' + x + ')">' + x + '</button>';
+          }
+        });
+        _sh += '<button' + (_cur >= _stp ? ' disabled' : '') + ' onclick="sb2TalentsScrollToPage(' + (_cur + 1) + ')" aria-label="下一页">›</button>';
+      }
       _sticky.innerHTML = _sh;
       _sticky.style.display = '';
       pager.style.display = 'none';
       return;
     }
-    /* 单页: 摘掉吸底条与终点线, 退回 footer 显示条数 */
+    /* 滚动容器不在: 摘掉吸底条与终点线, 退回 footer 显示条数 */
     if (_sticky) _sticky.remove();
     var _end2 = document.getElementById('sb2TalentsEndMark');
     if (_end2) _end2.remove();
@@ -2762,7 +2796,6 @@ function sb2TalentsRenderPager(){
       + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
     pager.style.display = '';
     return;
-  }
   }
   /* 回到真分页模式 (>800 行): 同步摘掉吸底条与终点线, 只留 footer 翻页 */
   var _staleSticky = document.getElementById('sb2TalentsStickyPager');
