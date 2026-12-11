@@ -2717,6 +2717,9 @@ function sb2TalentsRenderPager(){
         _wrap.insertBefore(_end, _sticky);
       }
       _end.textContent = '—— 到底啦 · 共 ' + _sb2TalentsTotal + ' 条 · 没有更多达人了 ——';
+      /* ★ fix/endmark-last-page (老大 12-12 03:0x 批注「这个显示有问题」): 真分页后每页只有 N 行,
+         终点线默认藏, 只在最后一页/全部档亮——第 1 页滑到底就说「到底啦」是纯误导 */
+      _end.style.display = (_rowStep === 0) ? '' : 'none';
       /* 每页条数选择器 (AntD 「20 条/页」同款) */
       var _sh = '<span style="margin-right:auto;display:flex;align-items:center;gap:8px;'
         + 'font-size:12px;color:var(--sb2-t3,#8a8f99);">共 ' + _sb2TalentsTotal + ' 条 · 已全部加载'
@@ -2732,6 +2735,7 @@ function sb2TalentsRenderPager(){
       if (_stp > 1){
         /* 当前页 = 最后一次点击的页 (滚动不翻页——老大 12-12 02:5x 拍板) */
         var _cur = Math.min(_stp, Math.max(1, window._sb2TalentsScrollCur || 1));
+        if (_cur >= _stp) _end.style.display = '';  /* 终点线只在最后一页亮 */
         var _pages = [];
         if (_stp <= 7){
           for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
