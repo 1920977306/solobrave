@@ -2647,7 +2647,7 @@ function sb2TalentsScrollToPage(p){
   if (!wrap) return;
   /* 滚动模式: 跳到第 p 段首行 (行索引口径, 跟页数选择器同口径) */
   if (window._sb2TalentsScrollMode){
-    var step = window._sb2TalentsScrollPageSize || 50;
+    var step = (window._sb2TalentsScrollPageSize == null) ? 50 : window._sb2TalentsScrollPageSize;
     var rows = wrap.querySelectorAll('#sb2TalentsTbody tr');
     var idx = Math.min(rows.length - 1, Math.max(0, (p - 1) * step));
     var head = wrap.querySelector('thead');
@@ -2697,7 +2697,7 @@ function sb2TalentsRenderPager(){
       /* ★ feat/page-size (老大 12-12 02:1x「41 个是不是太多了」): AntD/Element 标准解法——
          每页条数可选(20/50/100/全部), 默认 50 ⇒ 257 人 = 6 页; 全部行已在 DOM, 翻页=滚动跳转零等待;
          「当前页」按首个可见行所在段推导 (行高参差, 像素/行数口径都弃了) */
-      var _rowStep = window._sb2TalentsScrollPageSize || 50;
+      var _rowStep = (window._sb2TalentsScrollPageSize == null) ? 50 : window._sb2TalentsScrollPageSize;
       var _stp = _rowStep > 0 ? Math.max(1, Math.ceil(_sb2TalentsTotal / _rowStep)) : 1;
       /* 吸底条常驻 (连单页也留——页数选择器不能丢) */
       if (!_sticky){
