@@ -2645,17 +2645,11 @@ function sb2TalentsAvgRowH(){
 function sb2TalentsScrollToPage(p){
   var wrap = document.querySelector('.sb2-talents-table-wrap');
   if (!wrap) return;
-  /* 滚动模式: 点页码 = 记下当前页 + 滚到段首 (滚动本身不翻页, 老大 12-12 拍板) */
+  /* 滚动模式: 点页码 = 记下当前页 + 重渲当前页切片(真换内容) */
   if (window._sb2TalentsScrollMode){
     window._sb2TalentsScrollCur = p;
-    var step = (window._sb2TalentsScrollPageSize == null) ? 20 : window._sb2TalentsScrollPageSize;
-    var rows = wrap.querySelectorAll('#sb2TalentsTbody tr');
-    var idx = Math.min(rows.length - 1, Math.max(0, (p - 1) * step));
-    var head = wrap.querySelector('thead');
-    var headH = head ? head.offsetHeight : 0;
-    var top = rows[idx].getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop;
-    wrap.scrollTop = Math.max(0, top - headH);
-    sb2TalentsRenderPager();
+    sb2TalentsRenderLocal();
+    wrap.scrollTop = 0;
     return;
   }
   var limit = window._sb2TalentsLimit || 12;
@@ -3125,8 +3119,17 @@ function sb2TalentsApplyFilters(){
 function sb2TalentsPageItems(){
   var list = _sb2TalentsList || [];
   /* ★ feat/scroll-mode (老大 12-10:「我要滑到最后一个」): 本地全量 ≤800 时整页渲染,
-     列表区原生滚动(滚得到最后一个); 只有超 800 的超大池才退回分页模式 */
-  if (window._sb2TalentsScrollMode) return list;
+     列表区原生滚动(滚得到最后一个); 只有超 800 的超大池才退回分页模式
+     ★ feat/true-paging (老大 12-12 02:5x「每页达人一模一样, 分页有什么用」): 点页码 = 真换内容——
+     每页只渲当前页切片(全量已在本地, 换页零等待); 「全部」档(step=0) 仍整页渲染供纯滚动 */
+  if (window._sb2TalentsScrollMode){
+    var step = (window._sb2TalentsScrollPageSize == null) ? 20 : window._sb2TalentsScrollPageSize;
+    if (step > 0 && list.length > step){
+      var cur = Math.min(Math.ceil(list.length / step), Math.max(1, window._sb2TalentsScrollCur || 1));
+      return list.slice((cur - 1) * step, cur * step);
+    }
+    return list;
+  }
   var start = (_sb2TalentsPage - 1) * _sb2TalentsLimit;
   return list.slice(start, start + _sb2TalentsLimit);
 }
