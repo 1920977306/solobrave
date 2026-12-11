@@ -3935,6 +3935,16 @@ SQUARE_WORK_HOUR_START, SQUARE_WORK_HOUR_END = 9, 21
 SQUARE_ADMIN_USER = 'user_7acb72ff'   # 管理员（风控告警通知对象）
 SQUARE_DUTY_AGENT = 'emp_xiaotuo'     # 职责行 agent_id（日报回写名片用）
 SQUARE_REJECTS_LOG = PROD_DIR / 'data' / 'square_rejects.jsonl'  # 排除判定审计（修订2）
+# ★ 陌生采集总闸（2026-12-12 02:5x 老大拍板「先停掉陌生采集，先把采集不出错弄好」）：
+#   旗标文件在 = /square-scan 一律拒（保手动 /collect 测试通道不被误伤）；
+#   恢复 = 人工删旗标 + 重新 bootstrap xiaotuo-daily 闹钟。三班闹钟同时已卸载
+#   （launchctl bootout com.solobrave.xiaotuo-daily）——本闸是 API 层双保险。
+SQUARE_SCAN_PAUSE_FLAG = PROD_DIR / 'data' / 'square_scan_pause.flag'
+
+
+def _square_scan_paused():
+    """陌生采集总闸：旗标在 = 停。不猜、不自动恢复。"""
+    return SQUARE_SCAN_PAUSE_FLAG.exists()
 
 
 class SquareRiskBlocked(Exception):
@@ -6722,6 +6732,12 @@ class ControlHandler(BaseHTTPRequestHandler):
             # 真人化节奏执行（条间 30-120s、工作时段 9-21），结果 GET /jobs/<id>
             category = str(body.get('category') or '').strip()
             quota = _square_quota(body.get('quota'))
+            if _square_scan_paused():
+                self._json(200, {'ok': False, 'status': 'paused',
+                                 'error': ('陌生采集全停（老大 2026-12-12 拍板，采集质量五条达标前不开闸）：'
+                                           f'{SQUARE_SCAN_PAUSE_FLAG.name} 在位。'
+                                           '恢复=人工删旗标+重启三班闹钟')})
+                return
             if not _square_work_hours_ok():
                 self._json(200, {'ok': False, 'status': 'refused',
                                  'error': (f'工作时段外（铁律 {SQUARE_WORK_HOUR_START}:00-'
