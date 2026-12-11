@@ -4202,12 +4202,42 @@ def _square_decide(payload):
             _square_double_write_rec(tid_existing, name, None, 'delete')
         return ({'ok': True, 'inserted': False, 'duplicate': True,
                  'verdict': verdict}, 200)
+    # ── 采集准入三闸·扫描侧（老大 12-12 02:5x 拍板两档制，dq_f20d82a41fd5）──
+    # 只对新人生效（已入库行走 duplicate 路径，另由重采三闸把守）。
+    # 第一档：类目明确不在宽口径 / 粉丝明确低于准入线 → 直接不入库 +
+    #   square_rejects 审计——省的不止存储，还有后续分层/清洗/采集全链成本；
+    # 第二档：字段缺失（扫描列表页拿不到）→ 照入，打 admission_pending 进待确认区。
+    # 闸只拦「正面证据不满足」，不猜（collect_admission 单一真源，与重采三闸同规则）。
+    _admission_pending = False
+    try:
+        import collect_admission as _adm
+        _cat_str = '/'.join([c for c in main_cate if c][:3])
+        _ok, _reasons = _adm.gate(category=_cat_str, followers=followers or None,
+                                  name=name, updated_at_ms=None, now_ms=None)
+        if not _ok:
+            _why = '；'.join(_reasons)
+            log(f'[SquareDecide] 准入闸拦截（不入库）: {name} — {_why}')
+            try:
+                with open(SQUARE_REJECTS_LOG, 'a', encoding='utf-8') as fp:
+                    fp.write(json.dumps({'at': now_ms, 'verdict': '准入闸拦截',
+                                         'reason': _why, 'candidate': cand},
+                                        ensure_ascii=False) + '\n')
+            except Exception as e:
+                log(f'[SquareDecide] 闸拦审计日志失败（不阻断）: {e}')
+            return ({'ok': True, 'inserted': False, 'gated': True,
+                     'gate_reasons': _reasons, 'merchant': _is_merchant}, 200)
+        _admission_pending = (not _cat_str) or not followers
+    except Exception as _ge:
+        log(f'[SquareDecide] 准入闸异常（放行不阻塞入库，按待确认处理）: {_ge}')
+        _admission_pending = True
     # 只丢不造：候选 item 里只有摘要字段，remark 不带平台明细（scan 全量模式才有）
     remark = {
         'sale_d30': [settle_low, settle_high],
         'square_judgment': {'verdict': verdict, 'reason': reason,
                             'judged_at': now_ms, 'judged_by': SQUARE_DUTY_AGENT},
     }
+    if _admission_pending:
+        remark['admission_pending'] = True   # 闸第二档：字段缺失照入，进待确认区
     if _is_merchant:
         remark['merchant'] = True   # 商家号标记（不删只标，默认排除推荐/触达/匹配池）
     f = {

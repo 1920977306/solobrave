@@ -26,7 +26,7 @@ import buyin_worker as bw
 _CAND = {
     '达人ID': 'v2_testuid_dw', '抖音号': 'DW.test2026', '昵称': '双写测试达人',
     '粉丝指数': 88000, '30天结算额': [20000.0, 50000.0],
-    '联系方式可得性': '未披露', '主推类目': ['智能家居'], '达人等级': '4', '城市': '浙江·杭州',
+    '联系方式可得性': '未披露', '主推类目': ['鞋靴箱包'], '达人等级': '4', '城市': '浙江·杭州',  # 类目随扫描闸(12-12)改宽口径内，锁双写行为不被闸误伤
 }
 
 _SCHEMA_TALENTS = '''CREATE TABLE talents (
@@ -83,10 +83,10 @@ def test_decide_worthy_double_writes_rec(tmp_path, monkeypatch):
     assert rules == '[]', 'matched_rules 宁可空存不可编造'
     assert status == 'recommended'
     # canonical 单一出口：结构化真值组装，不含噪音字段
-    assert '智能家居' in reason and '30天结算' in reason
+    assert '鞋靴箱包' in reason and '30天结算' in reason
     assert '未披露' not in reason, '联系方式噪音永不入正文'
     snap = json.loads(snap_js)
-    assert snap['主推类目'] == ['智能家居']
+    assert snap['主推类目'] == ['鞋靴箱包']
     assert snap['30天结算额'] == [20000.0, 50000.0]
     assert snap['粉丝指数'] == 88000
 
