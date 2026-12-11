@@ -14355,6 +14355,7 @@ launch 加超时+失败标记 job failed 不挂死。
 - **最有说服力样本**：吉他妈妈（v1 下卡死 25 分钟的同一张单）在 v2 进程重跑 **3 分 36 秒干净 done** → `tal_sq_b0e6c7a8ee`。同单同机，「永久卡死→正常完成」。
 - **★ 验证中抓到的改进点——孤儿单不自动复位**：`queue_loop`（`buyin_worker.py` `db_pending()`）只扫 `status='pending'`，重启后残留 `status='collecting'` 的孤儿行**永远不会被重扫**（本次吉他妈妈是我手动 `UPDATE ... SET status='pending'` 才拾起）。**backlog 规格**：worker 启动时（`_browser_loop` 入口或 queue_loop 首轮）把「`status='collecting'` 且 `created_at` 早于本次进程启动时间」的行自动复位为 `pending` 并留痕 error 字段（一行 SQL + 一条日志）；注意复位时机必须在浏览器线程起来之前、且不能与 watchdog 超时收尾竞态（超时路径自己负责写 failed，复位只认「进程启动前遗留」）。谁领单谁先读本节。
 - **环境备注**：GitHub 推送当晚 SSL 超时一次（12-09 瘫病复发），几分钟后自愈，`1a3d74c` 已确认上 origin/main。
+- **★ 老大拍板（12-12 02:5x，优先级重排 + 两档制规格）**：scan/decide 接闸 = **P1 已落队 `dq_f20d82a41fd5`（priority 数字=1 置顶）**，明早施工——「每天三班还在往库里灌人，闸不开清理永远追不上」。**两档制（老大原话）**：类目明确不对/粉丝明确不够 → **直接不入库**（省的不止存储，还有后续分层/清洗/采集全链成本）；字段缺失 → 入库打 `admission_pending` 进待确认区。理由：扫描列表页拿得到类目和粉丝、拿不到商品数店铺数，闸能拦的正好是这两条，类目不匹配本来就是大头（147 人）。孤儿单复位降 **P2**（做不急）；classify_identity 降 **P3**——「身份闸独立工作、live 证据够硬，不影响安全；要么修要么把 /health 的 identity 字段标未启用，别让值班看着 unknown 瞎猜」。
 - **identity 语义重申**：`/health` 的 `identity` 只在 `_refresh_browser_state()` 路径刷新（job 边界 + 每 60s 空闲），**闲置期间恒 'unknown' 不是故障**——`ready` 字段要求 `identity=='captain'`，值班/preflight 判断以 `browser_up`+`logged_in` 双绿为准（12-10 17:58 班即 identity unknown 跑完）。
 
 ## §236 吸底翻页条 v2：对齐知识库 AntD 式（原编号§235，与看门狗节撞号，02:4x按序重排）（2026-12-12 01:5x，老大「做的很烂，去看别人怎么做的」，已闭环）
