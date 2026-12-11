@@ -2700,6 +2700,8 @@ function sb2TalentsRenderPager(){
       }
       var _segH = Math.max(1, _slimit * sb2TalentsAvgRowH());
       var _cur = Math.min(_stp, Math.max(1, Math.floor((_wrap.scrollTop || 0) / _segH) + 1));
+      /* 贴底吸附: 末段不足整页, 滑到底即算最后一页 (否则倒数第二段高亮、› 永不禁用) */
+      if (_wrap.scrollTop >= _wrap.scrollHeight - _wrap.clientHeight - 4) _cur = _stp;
       var _pages = [];
       if (_stp <= 7){
         for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
