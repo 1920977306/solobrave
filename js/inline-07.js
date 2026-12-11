@@ -2645,8 +2645,9 @@ function sb2TalentsAvgRowH(){
 function sb2TalentsScrollToPage(p){
   var wrap = document.querySelector('.sb2-talents-table-wrap');
   if (!wrap) return;
-  /* 滚动模式: 跳到第 p 段首行 (行索引口径, 跟页数选择器同口径) */
+  /* 滚动模式: 点页码 = 记下当前页 + 滚到段首 (滚动本身不翻页, 老大 12-12 拍板) */
   if (window._sb2TalentsScrollMode){
+    window._sb2TalentsScrollCur = p;
     var step = (window._sb2TalentsScrollPageSize == null) ? 20 : window._sb2TalentsScrollPageSize;
     var rows = wrap.querySelectorAll('#sb2TalentsTbody tr');
     var idx = Math.min(rows.length - 1, Math.max(0, (p - 1) * step));
@@ -2654,6 +2655,7 @@ function sb2TalentsScrollToPage(p){
     var headH = head ? head.offsetHeight : 0;
     var top = rows[idx].getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop;
     wrap.scrollTop = Math.max(0, top - headH);
+    sb2TalentsRenderPager();
     return;
   }
   var limit = window._sb2TalentsLimit || 12;
@@ -2662,6 +2664,7 @@ function sb2TalentsScrollToPage(p){
 /* ★ feat/page-size: 每页条数切换 (AntD 「20 条/页」选择器) — 全部行已在 DOM, 切换零等待 */
 function sb2TalentsSetScrollPageSize(v){
   window._sb2TalentsScrollPageSize = parseInt(v, 10) || 0;
+  window._sb2TalentsScrollCur = 1;
   var wrap = document.querySelector('.sb2-talents-table-wrap');
   if (wrap) wrap.scrollTop = 0;
   sb2TalentsRenderPager();
@@ -2695,8 +2698,9 @@ function sb2TalentsRenderPager(){
     var _sticky = document.getElementById('sb2TalentsStickyPager');
     if (_wrap){
       /* ★ feat/page-size (老大 12-12 02:1x「41 个是不是太多了」): AntD/Element 标准解法——
-         每页条数可选(20/50/100/全部), 默认 50 ⇒ 257 人 = 6 页; 全部行已在 DOM, 翻页=滚动跳转零等待;
-         「当前页」按首个可见行所在段推导 (行高参差, 像素/行数口径都弃了) */
+         每页条数可选(20/50/100/全部), 默认 20 ⇒ 257 人 = 13 页; 全部行已在 DOM, 翻页=滚动跳转零等待
+         ★ feat/click-to-page (老大 12-12 02:5x「鼠标滑动页面也在翻页, 不行, 我点才会下一页」):
+         滚动≠翻页——当前页只记最后一次点击(_sb2TalentsScrollCur), 滚动不驱动页码 */
       var _rowStep = (window._sb2TalentsScrollPageSize == null) ? 20 : window._sb2TalentsScrollPageSize;
       var _stp = _rowStep > 0 ? Math.max(1, Math.ceil(_sb2TalentsTotal / _rowStep)) : 1;
       /* 吸底条常驻 (连单页也留——页数选择器不能丢) */
@@ -2708,19 +2712,6 @@ function sb2TalentsRenderPager(){
           + 'border-top:1px solid var(--sb2-border,#e5e7eb);padding:8px 12px;z-index:5;'
           + 'justify-content:flex-end;flex-wrap:wrap;row-gap:6px;box-shadow:0 -2px 6px rgba(0,0,0,.04);';
         _wrap.appendChild(_sticky);
-        /* 滚动即翻页: 节流 120ms 重渲翻页条 (只重渲这一条, 不动表格) */
-        if (!_wrap._stickyPagerBound){
-          _wrap._stickyPagerBound = true;
-          var _st = null;
-          _wrap.addEventListener('scroll', function(){
-            if (!window._sb2TalentsScrollMode) return;
-            if (_st) return;
-            _st = setTimeout(function(){
-              _st = null;
-              if (window._sb2TalentsScrollMode) sb2TalentsRenderPager();
-            }, 120);
-          });
-        }
       }
       /* 终点线: 滑到底能看到「到底啦」——老大 12-12「滑动是不是得有个底」 */
       var _end = document.getElementById('sb2TalentsEndMark');
@@ -2745,19 +2736,8 @@ function sb2TalentsRenderPager(){
         + '<option value="0"' + (_rowStep === 0 ? ' selected' : '') + '>全部</option>'
         + '</select></span>';
       if (_stp > 1){
-        /* 当前页 = 首个可见行所在段 (行索引口径, 行高参差不再碍事) */
-        var _rows = _wrap.querySelectorAll('#sb2TalentsTbody tr');
-        var _headH = (_wrap.querySelector('thead') || {offsetHeight: 0}).offsetHeight;
-        var _viewTop = _wrap.getBoundingClientRect().top + _headH;
-        var _lo = 0, _hi = _rows.length - 1, _first = 0;
-        while (_lo <= _hi){
-          var _mid = (_lo + _hi) >> 1;
-          if (_rows[_mid].getBoundingClientRect().top <= _viewTop){ _first = _mid; _lo = _mid + 1; }
-          else _hi = _mid - 1;
-        }
-        var _cur = Math.min(_stp, Math.max(1, Math.floor(_first / _rowStep) + 1));
-        /* 贴底吸附: 滑到底即算最后一页 */
-        if (_wrap.scrollTop >= _wrap.scrollHeight - _wrap.clientHeight - 4) _cur = _stp;
+        /* 当前页 = 最后一次点击的页 (滚动不翻页——老大 12-12 02:5x 拍板) */
+        var _cur = Math.min(_stp, Math.max(1, window._sb2TalentsScrollCur || 1));
         var _pages = [];
         if (_stp <= 7){
           for (var _pi = 1; _pi <= _stp; _pi++) _pages.push(_pi);
