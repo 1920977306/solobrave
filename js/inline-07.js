@@ -2697,7 +2697,18 @@ function sb2TalentsRenderPager(){
          滚动≠翻页——当前页只记最后一次点击(_sb2TalentsScrollCur), 滚动不驱动页码 */
       var _rowStep = (window._sb2TalentsScrollPageSize == null) ? 20 : window._sb2TalentsScrollPageSize;
       var _stp = _rowStep > 0 ? Math.max(1, Math.ceil(_sb2TalentsTotal / _rowStep)) : 1;
-      /* 吸底条常驻 (连单页也留——页数选择器不能丢) */
+      /* ★ fix/single-page-no-sticky (老大 12-12 11:4x 批注「这是什么? 怎么还空一格」):
+         一页装得下的小列表(候选 9 人)——吸底条整个退场(它又占格又半露出视口底缘),
+         终点线也不需要, 退回 footer 老翻页位显示条数; 「全部」档(要自己切回去)仍留吸底条 */
+      if (_stp <= 1 && _rowStep > 0){
+        if (_sticky) _sticky.remove();
+        var _e0 = document.getElementById('sb2TalentsEndMark');
+        if (_e0) _e0.remove();
+        pager.innerHTML = '<span class="sb2-talents-all-shown" style="display:inline-block;padding:6px 10px;'
+          + 'font-size:12px;color:#8a8f99;">共 ' + _sb2TalentsTotal + ' 条 · 已全部显示</span>';
+        pager.style.display = '';
+        return;
+      }
       if (!_sticky){
         _sticky = document.createElement('div');
         _sticky.id = 'sb2TalentsStickyPager';
