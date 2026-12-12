@@ -24,6 +24,7 @@ HTTP API，复用去重/归属逻辑）→ 回写队列 done/failed。
   段致检查1红灯、实质 2=2 的格式偏差实案）。
 """
 
+import difflib
 import json
 import os
 import random
@@ -2945,6 +2946,7 @@ JOB_Q = __import__('queue').Queue()
 _ENQUEUED = set()
 _ENQUEUED_LOCK = threading.Lock()
 STATE = {'browser_up': False, 'logged_in': False,
+         'identity_unknown_streak': 0,
          'daren_browser_up': False, 'daren_logged_in': False,
          'captain_identity': 'unknown'}   # 浏览器线程维护，HTTP线程只读
 
@@ -2971,8 +2973,14 @@ def _refresh_browser_state():
         up, logged = BROWSER.health()
         dup, dlogged = DAREN_BROWSER.health()
         ident = BROWSER.identity() if up else 'unknown'
+        # identity 连续 unknown 计数：≥3 次后 /health 显示「identity 探针未启用」
+        # （老大 12-12 A1：不让人看着 bare unknown 瞎猜；身份闸数据源独立不受影响 §235）
+        _streak = STATE.get('identity_unknown_streak', 0) + 1 if ident == 'unknown' else 0
+        if _streak == 3:
+            log('[Health] identity 连续 3 次刷新均 unknown → /health 将显示「identity 探针未启用」（显示层标注，非故障）')
         _state_set(browser_up=up, logged_in=logged, captain_identity=ident,
-                   daren_browser_up=dup, daren_logged_in=dlogged)
+                   daren_browser_up=dup, daren_logged_in=dlogged,
+                   identity_unknown_streak=_streak)
     except Exception:
         pass
 
@@ -6015,8 +6023,10 @@ def _assert_collect_identity(target_name, actual_page_name,
             f'页面身份不一致，已禁止写入: 目标={target_name!r}，实际页面={actual_page_name!r}')
 
 
-def _collect_put_body(fields, only_empty=False, suspect_cache=False, verified_rename=False):
-    """默认覆盖留版本；只补空仅对“已核验同号改名”额外放行 name。"""
+def _collect_put_body(fields, only_empty=False, suspect_cache=False, verified_rename=False,
+                      name_suspect=None):
+    """默认覆盖留版本；只补空仅对“已核验同号改名”额外放行 name。
+    name_suspect：昵称相似度软提示（{'ratio','requested','actual'}），服务端落 remark 标黄。"""
     if only_empty:
         body = {**fields, '__preserve_raw_existing': True}
         if verified_rename:
@@ -6026,6 +6036,8 @@ def _collect_put_body(fields, only_empty=False, suspect_cache=False, verified_re
                 '__refresh_fields': list(COLLECT_REFRESH_FIELDS)}
     if suspect_cache:
         body['__suspect_cache'] = True
+    if name_suspect:
+        body['__name_suspect'] = name_suspect
     return body
 
 
@@ -6182,6 +6194,38 @@ def _shot_worker(cid):
     _SHOT_RESULT[cid] = _watchdog_screenshot(cid)
 
 
+NAME_SUSPECT_THRESHOLD = 0.5
+# 昵称相似度软提示线（老大 12-12 A2）：低于=标黄「疑似录错人」——只提示不阻断。
+# 背景：同号改名放行分不清「请求方写错名」和「达人真改名」（§241 副产品发现）。
+
+
+def _name_similarity(a, b):
+    """昵称相似度 0..1（去空白小写后 difflib 比率）。软提示用，不做阻断判据。"""
+    try:
+        na = re.sub(r'\s+', '', str(a or '')).casefold()
+        nb = re.sub(r'\s+', '', str(b or '')).casefold()
+        if not na or not nb:
+            return 0.0
+        ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+        # 包含关系（短名是长名前缀/子串，如「吉他妈妈」→「吉他妈妈20号…」）：
+        # 是同一个人的典型形态，序列比率对长度差惩罚过重，给包含形态保底 0.6（阈值 0.5 之上）。
+        if na in nb or nb in na:
+            ratio = max(ratio, 0.6)
+        return round(ratio, 3)
+    except Exception:
+        return 1.0   # 算不出就不提示（软提示宁可漏不可误伤）
+
+
+def _name_suspect_decision(requested, actual):
+    """返回 {'ratio','requested','actual'} 或 None。改名放行路径的软提示判据。"""
+    if not requested or not actual or str(requested).strip() == str(actual).strip():
+        return None
+    r = _name_similarity(requested, actual)
+    if r < NAME_SUSPECT_THRESHOLD:
+        return {'ratio': r, 'requested': requested, 'actual': actual}
+    return None
+
+
 def _collect_body(row):
     cid = row['id']
     name, douyin_id = row['name'], row.get('douyin_id') or ''
@@ -6237,6 +6281,12 @@ def _collect_body(row):
         if profile_identity.get('actual_douyin_id'):
             fields['douyin_id'] = profile_identity['actual_douyin_id']
         fields['platform'] = '抖音'
+
+        # ── 昵称相似度软提示（老大 12-12 A2）：标黄「疑似录错人」，只提示不阻断 ──
+        _name_suspect = _name_suspect_decision(name, fields.get('name') or name)
+        if _name_suspect:
+            log(f'[Job] {cid} ⚠️ 疑似录错人(软提示不阻断): 请求名「{name}」vs '
+                f'主页名「{_name_suspect["actual"]}」相似度 {_name_suspect["ratio"]:.2f}')
 
         # ── 视觉补齐：glm-4v-plus 直接读 tab 截图，覆盖 DOM 提取缺失/不准的字段 ──
         _job_set(cid, stage='AI 视觉提取（读截图补齐字段）')
@@ -6332,7 +6382,8 @@ def _collect_body(row):
             try:
                 _put_body = _collect_put_body(
                     fields, only_empty, suspect_cache,
-                    verified_rename=only_empty and verified_rename)
+                    verified_rename=only_empty and verified_rename,
+                    name_suspect=_name_suspect)
                 log(f'[Job] {cid} 写库模式: {"只补空＋同号改名留历史" if only_empty and verified_rename else ("只补空＋粉丝±20%漂移" if only_empty else "覆盖留版本")}')
                 put_res = api('PUT', f'/api/talents/{talent_id}', _put_body,
                               timeout=60, admin=True)
@@ -6463,12 +6514,22 @@ class ControlHandler(BaseHTTPRequestHandler):
                 up, logged_in = STATE.get('browser_up'), STATE.get('logged_in')
                 dup, dlogged = STATE.get('daren_browser_up'), STATE.get('daren_logged_in')
                 ident = STATE.get('captain_identity', 'unknown')
+                ident_streak = STATE.get('identity_unknown_streak', 0)
                 jobs = {k: {kk: vv for kk, vv in v.items() if kk != 'shots'}
                         for k, v in JOBS.items()}
+            if ident == 'unknown' and ident_streak >= 3:
+                # 老大 12-12 A1：恒 unknown 不显示 bare unknown，明示探针未启用
+                ident_out = 'unavailable'
+                ident_note = ('identity 探针未启用（连续多次恒 unknown，P3 显示层欠账 §241；'
+                              '写库身份闸走 XHR 真源，不受影响）')
+            else:
+                ident_out = ident
+                ident_note = ''
             self._json(200, {
                 'ok': True, 'browser_up': up, 'logged_in': logged_in,
                 'daren_browser_up': dup, 'daren_logged_in': dlogged,
-                'identity': ident,
+                'identity': ident_out,
+                'identity_note': ident_note,
                 'ready': bool(up and logged_in and ident == 'captain'),
                 'daren_probe': STATE.get('daren_probe'),
                 'daren_api_probe': STATE.get('daren_api_probe'),

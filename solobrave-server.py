@@ -24010,8 +24010,10 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
             _overwrite = body.pop('__overwrite_mode', '') == 'collect'
             _preserve_raw = body.pop('__preserve_raw_existing', False) is True
             _rename_verified = body.pop('__rename_verified', False) is True
-            if (_force or _overwrite or _preserve_raw or _rename_verified) and not getattr(auth, 'is_admin', False):
-                self._send_json_error(403, '__force_refresh/__overwrite_mode/__preserve_raw_existing/__rename_verified 仅管理员可用')
+            _name_suspect = body.pop('__name_suspect', None)
+            if (_force or _overwrite or _preserve_raw or _rename_verified
+                    or _name_suspect) and not getattr(auth, 'is_admin', False):
+                self._send_json_error(403, '__force_refresh/__overwrite_mode/__preserve_raw_existing/__rename_verified/__name_suspect 仅管理员可用')
                 return
             if _preserve_raw and (_force or _overwrite):
                 self._send_json_error(400, '__preserve_raw_existing 只能用于只补空模式')
@@ -24055,6 +24057,30 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
                     }
                     logger.warning(f'  [PUT-TALENT] {talent_id} {_followers_review["reason"]}: '
                                    f'{_followers_review["old"]} -> {_followers_review["new"]}')
+            # ── 昵称相似度软提示（老大 12-12 A2）：标黄「疑似录错人」，只提示不阻断 ──
+            # worker 侧已阈值判定；这里只负责持久化（remark.name_suspect）+ review 载荷。
+            _name_review = None
+            if _name_suspect and not _force:
+                try:
+                    _ns = dict(_name_suspect)
+                    _ratio = float(_ns.get('ratio') or 1)
+                except Exception:
+                    _ns, _ratio = {}, 1.0
+                if _ratio < 1:
+                    _name_review = {'field': 'name',
+                                    'reason': (f"疑似录错人(软提示不阻断)：请求名「{_ns.get('requested', '')}」"
+                                               f"vs 主页名「{_ns.get('actual', '')}」相似度 {_ratio:.2f}"),
+                                    'similarity': _ratio}
+                    try:
+                        _rk = json.loads(existing.get('remark') or '{}')
+                        if not isinstance(_rk, dict):
+                            _rk = {}
+                    except Exception:
+                        _rk = {}
+                    _rk['name_suspect'] = {**_ns, 'at': int(time.time() * 1000)}
+                    existing['remark'] = json.dumps(_rk, ensure_ascii=False)
+                    logger.warning(f'  [PUT-TALENT] {talent_id} 标黄: {_name_review["reason"]}'
+                                   '（已落 remark.name_suspect）')
             # ★ fix/talent-full-sync: PUT merge 默认只补空值严禁覆盖 (老大硬约束)；
             #   例外①采集覆盖模式 __overwrite_mode='collect'；例外②__force_refresh（admin）；
             #   例外③只补空通道的粉丝 ±20% 漂移；例外④已核验同号改名（均仅 admin、留历史）。
@@ -24113,8 +24139,9 @@ class SoloBraveHandler(http.server.SimpleHTTPRequestHandler):
         finally:
             conn.close()
         payload = _talent_row_to_dict(row_out)
-        if _followers_review:
-            payload['needs_manual_review'] = _followers_review
+        if _followers_review or _name_review:
+            _revs = [r for r in (_followers_review, _name_review) if r]
+            payload['needs_manual_review'] = _revs[0] if len(_revs) == 1 else _revs
         self._send_json(200, payload)
 
     def _handle_delete_talent(self, talent_id):
