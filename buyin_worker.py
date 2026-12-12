@@ -2947,8 +2947,37 @@ _ENQUEUED = set()
 _ENQUEUED_LOCK = threading.Lock()
 STATE = {'browser_up': False, 'logged_in': False,
          'identity_unknown_streak': 0,
+         'credits_balance': None, 'credits_low': False,
          'daren_browser_up': False, 'daren_logged_in': False,
          'captain_identity': 'unknown'}   # 浏览器线程维护，HTTP线程只读
+
+# ★ 2026-12-12 老大指令：credits 探针（健康口加余额锚）。
+# 12-12 事故链：积分 12-11 13:41 归零 → 三班 no_delivery 全挂三天，但 /health
+# 照旧全绿 ——agent 没钱根本不启动浏览器，cookie 不刷新，探针才「看起来登录态掉了」。
+# 因果链（老大 12-12 定性）：不是登录态掉了跑不了，是跑不了让登录态看起来掉了。
+# ⇒ 余额低于阈值必须在健康口亮出来，别等三班白挂三天才人肉发现。
+CREDITS_LOW_THRESHOLD = 100   # 暂定：一班 LLM 成本核出后校正（§243 待办）
+
+
+def _credits_low_flag(balance):
+    """余额→低水位旗标。读不到（None）不谎报低——探针宁缺不造。"""
+    if balance is None:
+        return False
+    return balance < CREDITS_LOW_THRESHOLD
+
+
+def _read_credits_balance(db_path=None):
+    """读小拓 credit_accounts 余额。表不存在/读失败返回 None（不谎报）。"""
+    try:
+        conn = sqlite3.connect(str(db_path or DB_PATH), timeout=5)
+        row = conn.execute(
+            "SELECT balance FROM credit_accounts WHERE agent_id = ?",
+            (SQUARE_DUTY_AGENT,)).fetchone()
+        conn.close()
+        return row[0] if row else None
+    except Exception as e:
+        log(f'[Health] credits 余额读取失败（探针留 None 不谎报）: {e}')
+        return None
 
 
 def _job_set(cid, **kw):
@@ -2978,9 +3007,20 @@ def _refresh_browser_state():
         _streak = STATE.get('identity_unknown_streak', 0) + 1 if ident == 'unknown' else 0
         if _streak == 3:
             log('[Health] identity 连续 3 次刷新均 unknown → /health 将显示「identity 探针未启用」（显示层标注，非故障）')
+        # credits 探针（老大 12-12）：随浏览器状态同一节奏刷新；
+        # 跨进低水位时 WARN 留痕一次（不刷屏），恢复后同样留一条。
+        _bal = _read_credits_balance()
+        _low = _credits_low_flag(_bal)
+        _prev_low = STATE.get('credits_low', False)
+        if _low and not _prev_low:
+            log(f'[Health][WARN] 小拓积分低水位：balance={_bal} < {CREDITS_LOW_THRESHOLD} '
+                f'——三班即将白挂，充值唯一路径=老大（§242）；此前的「登录态掉了」误诊即此因')
+        elif not _low and _prev_low and _bal is not None:
+            log(f'[Health] 小拓积分低水位解除：balance={_bal}')
         _state_set(browser_up=up, logged_in=logged, captain_identity=ident,
                    daren_browser_up=dup, daren_logged_in=dlogged,
-                   identity_unknown_streak=_streak)
+                   identity_unknown_streak=_streak,
+                   credits_balance=_bal, credits_low=_low)
     except Exception:
         pass
 
@@ -6530,6 +6570,12 @@ class ControlHandler(BaseHTTPRequestHandler):
                 'daren_browser_up': dup, 'daren_logged_in': dlogged,
                 'identity': ident_out,
                 'identity_note': ident_note,
+                # credits 探针（老大 12-12）：agent 没钱时健康口必须亮红，
+                # 别再让「登录态掉了」这种表象背锅（12-11/12 三班白挂三天的根因）
+                'credits': {'agent': SQUARE_DUTY_AGENT,
+                          'balance': STATE.get('credits_balance'),
+                          'low_threshold': CREDITS_LOW_THRESHOLD,
+                          'low': STATE.get('credits_low', False)},
                 'ready': bool(up and logged_in and ident == 'captain'),
                 'daren_probe': STATE.get('daren_probe'),
                 'daren_api_probe': STATE.get('daren_api_probe'),
